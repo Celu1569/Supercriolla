@@ -27,10 +27,20 @@ const isValidValue = (val: string | undefined, isKey = false): boolean => {
   return true;
 };
 
+const LEGACY_FIRESTORE_CONFIG = {
+  projectId: 'gen-lang-client-0051272399',
+  appId: '1:940779665989:web:3c2ac1e7c5c1215851412c',
+  apiKey: 'AIzaSyC0EyN7owB4w2bh8v8v1Sc1eAuQFxR_zLs',
+  authDomain: 'gen-lang-client-0051272399.firebaseapp.com',
+  firestoreDatabaseId: 'ai-studio-buenisima-d1f2a944-e5ae-45fb-8e0a-86510d6c153a',
+  storageBucket: 'gen-lang-client-0051272399.firebasestorage.app',
+  messagingSenderId: '940779665989'
+};
+
 const resolvedDatabaseId = 
   isValidValue(getEnv('VITE_FIREBASE_DATABASE_ID')) 
     ? getEnv('VITE_FIREBASE_DATABASE_ID')!
-    : firebaseConfigImport.firestoreDatabaseId;
+    : (firebaseConfigImport as { firestoreDatabaseId?: string }).firestoreDatabaseId;
 
 const selectedConfig = {
   apiKey: isValidValue(getEnv('VITE_FIREBASE_API_KEY'), true) ? getEnv('VITE_FIREBASE_API_KEY')! : firebaseConfigImport.apiKey,
@@ -44,19 +54,28 @@ const selectedConfig = {
 
 const hasFirebaseKeys = !!(selectedConfig.apiKey && selectedConfig.projectId && selectedConfig.appId);
 
-// Initialize Firebase SDK safely with exact database ID
+// Primary Firebase App (keeps configured Google Drive OAuth project for Auth)
 export const app = hasFirebaseKeys 
-  ? (getApps().length === 0 ? initializeApp(selectedConfig) : getApps()[0])
+  ? (getApps().find(a => a.name === '[DEFAULT]') || initializeApp(selectedConfig))
   : null;
 
-export const db = app 
-  ? (resolvedDatabaseId && resolvedDatabaseId !== "(default)"
-      ? getFirestore(app, resolvedDatabaseId) 
-      : getFirestore(app)) 
+// Preserve existing Firestore database & Storage bucket when OAuth config targets a different GCP project
+const useLegacyDataApp = !resolvedDatabaseId;
+const dataApp = useLegacyDataApp
+  ? (getApps().find(a => a.name === 'buenisimaData') || initializeApp(LEGACY_FIRESTORE_CONFIG, 'buenisimaData'))
+  : app;
+const activeDatabaseId = useLegacyDataApp
+  ? LEGACY_FIRESTORE_CONFIG.firestoreDatabaseId
+  : resolvedDatabaseId;
+
+export const db = dataApp 
+  ? (activeDatabaseId && activeDatabaseId !== "(default)"
+      ? getFirestore(dataApp, activeDatabaseId) 
+      : getFirestore(dataApp)) 
   : (null as any); 
 
 export const auth = app ? getAuth(app) : (null as any);
-export const storage = app ? getStorage(app) : (null as any);
+export const storage = dataApp ? getStorage(dataApp) : (null as any);
 
 async function testConnection() {
   if (!db || typeof window === 'undefined') return;

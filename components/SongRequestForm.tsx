@@ -88,7 +88,7 @@ export const SongRequestForm: React.FC<SongRequestFormProps> = ({
   };
 
   const handleUseCurrent = () => {
-    if (currentSong && currentSong !== 'Sintonizando...' && currentSong !== 'BUENÍSIMA 87.7 FM') {
+    if (currentSong && currentSong !== 'Sintonizando...' && currentSong !== 'BUENÍSIMA 98.7 FM') {
       setSongTitle(currentSong);
     }
   };

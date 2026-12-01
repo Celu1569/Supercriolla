@@ -230,7 +230,7 @@ const searchMusicArtwork = async (tokenA: string, tokenB: string) => {
 
   return {
     cover: DEFAULT_COVER,
-    title: formatTitleCase(cB || cA) || 'BUENÍSIMA 87.7 FM',
+    title: formatTitleCase(cB || cA) || 'BUENÍSIMA 98.7 FM',
     artist: cB ? formatTitleCase(cA) : 'La Radio de la Buena Vibra'
   };
 };
@@ -316,7 +316,7 @@ export const handler: Handler = async (event) => {
       statusCode: 200,
       headers,
       body: JSON.stringify({
-        title: 'BUENÍSIMA 87.7 FM',
+        title: 'BUENÍSIMA 98.7 FM',
         artist: 'La Radio de la Buena Vibra',
         cover: DEFAULT_COVER,
         listeners,

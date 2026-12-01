@@ -1259,6 +1259,32 @@ export const AdminPanel: React.FC = () => {
   });
   const [pushSendStatus, setPushSendStatus] = useState<'idle' | 'sending' | 'sent' | 'error'>('idle');
   const [pushFeedbackMsg, setPushFeedbackMsg] = useState('');
+  const [pushSubscriberCount, setPushSubscriberCount] = useState<number | null>(null);
+  const [loadingPushStats, setLoadingPushStats] = useState(false);
+
+  const fetchPushStats = useCallback(async () => {
+    setLoadingPushStats(true);
+    try {
+      const res = await fetch('/api/push/stats', { headers: { Accept: 'application/json' } });
+      const contentType = res.headers.get('content-type') || '';
+      if (res.ok && contentType.includes('application/json')) {
+        const data = await res.json();
+        if (typeof data?.subscriberCount === 'number') {
+          setPushSubscriberCount(data.subscriberCount);
+        }
+      }
+    } catch {
+      // Ignore on static deploys
+    } finally {
+      setLoadingPushStats(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (activeTab === 'push') {
+      fetchPushStats();
+    }
+  }, [activeTab, fetchPushStats]);
 
   const handleSendLivePush = async (reemitNotif?: LivePushNotification) => {
     const title = (reemitNotif ? reemitNotif.title : pushDraft.title).trim();
@@ -1311,13 +1337,25 @@ export const AdminPanel: React.FC = () => {
 
     setFormData(nextConfig);
 
-    // 1. Broadcast via Socket.IO / REST endpoint if Node server is active
+    // 1. Broadcast via Web Push (VAPID mobile/desktop) + Socket.IO / REST endpoint
+    let webPushSummary = '';
     try {
-      await fetch('/api/push', {
+      const pushRes = await fetch('/api/push', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(newPush)
       });
+      const contentType = pushRes.headers.get('content-type') || '';
+      if (pushRes.ok && contentType.includes('application/json')) {
+        const pushData = await pushRes.json();
+        if (pushData?.pushStats) {
+          const { sent = 0, totalSubscribers = 0 } = pushData.pushStats;
+          setPushSubscriberCount(totalSubscribers);
+          webPushSummary = totalSubscribers > 0
+            ? ` Web Push entregado a ${sent} de ${totalSubscribers} dispositivo(s) móvil/navegador.`
+            : ' (Aún no hay celulares suscritos al Web Push; los visitantes conectados la vieron en pantalla).';
+        }
+      }
     } catch {
       // Static deploy relies on Firestore sync below
     }
@@ -1326,11 +1364,11 @@ export const AdminPanel: React.FC = () => {
     const ok = await updateConfig(nextConfig);
     if (ok) {
       setPushSendStatus('sent');
-      setPushFeedbackMsg('¡Notificación enviada en vivo a todos los visitantes conectados!');
+      setPushFeedbackMsg(`¡Notificación enviada en vivo!${webPushSummary}`);
       if (!reemitNotif) {
         setPushDraft(prev => ({ ...prev, title: '', message: '' }));
       }
-      setTimeout(() => setPushSendStatus('idle'), 4000);
+      setTimeout(() => setPushSendStatus('idle'), 5000);
     } else {
       setPushSendStatus('error');
       setPushFeedbackMsg('Se transmitió en vivo, pero hubo un problema al guardar el historial.');
@@ -3813,7 +3851,7 @@ export const AdminPanel: React.FC = () => {
                                         }));
                                     }} 
                                     className="w-full bg-gray-800 border border-gray-600 text-white p-2.5 rounded-lg" 
-                                    placeholder="Ej: Radio Unción 87.7 FM"
+                                    placeholder="Ej: Buenísima 98.7 FM"
                                 />
                              </InputGroup>
 
@@ -4919,8 +4957,60 @@ ${formData.songRequest?.showLocationField !== false ? '📍 Zona / Municipio: Na
               <div className="space-y-8 animate-fade-in">
                 <SectionHeader
                   title="Notificaciones Push En Vivo"
-                  subtitle="Envía alertas instantáneas a todos los visitantes conectados para anunciar estrenos, concursos, sorteos o programas en vivo."
+                  subtitle="Envía alertas instantáneas a celulares y navegadores (incluso en segundo plano) para anunciar estrenos, concursos, sorteos o programas en vivo."
                 />
+
+                {/* Mobile & Browser Web Push Subscribers Card */}
+                <div className="bg-gray-800/80 border border-sky-500/30 rounded-2xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                  <div className="flex items-start gap-3">
+                    <div className="w-10 h-10 rounded-xl bg-sky-500/20 text-sky-400 flex items-center justify-center flex-shrink-0">
+                      <Smartphone size={20} />
+                    </div>
+                    <div>
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <h4 className="text-sm font-bold text-white">Suscriptores Web Push (Celulares y PC)</h4>
+                        <span className="text-xs font-black px-2.5 py-0.5 rounded-full bg-sky-500/20 text-sky-300 border border-sky-400/30">
+                          {pushSubscriberCount === null ? 'Cargando...' : `${pushSubscriberCount} dispositivo(s) activo(s)`}
+                        </span>
+                      </div>
+                      <p className="text-xs text-gray-400 mt-1">
+                        Las alertas Web Push con Service Worker llegan a Android e iOS (PWA) aunque la pantalla esté apagada o el navegador cerrado.
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 self-start sm:self-center">
+                    <button
+                      type="button"
+                      onClick={fetchPushStats}
+                      disabled={loadingPushStats}
+                      className="px-3 py-2 rounded-xl bg-gray-900 hover:bg-gray-700 border border-gray-600 text-xs font-bold text-gray-200 flex items-center gap-1.5 transition-colors disabled:opacity-60"
+                    >
+                      <RefreshCw size={13} className={loadingPushStats ? 'animate-spin' : ''} />
+                      <span>Actualizar</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        setPushSendStatus('sending');
+                        setPushFeedbackMsg('');
+                        try {
+                          const res = await fetch('/api/push/test', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+                          const data = await res.json();
+                          if (typeof data?.totalSubscribers === 'number') setPushSubscriberCount(data.totalSubscribers);
+                          setPushSendStatus('sent');
+                          setPushFeedbackMsg(`Prueba Push ejecutada: ${data?.sent || 0} enviado(s), ${data?.failed || 0} fallido(s) de ${data?.totalSubscribers || 0} suscriptor(es).`);
+                        } catch {
+                          setPushSendStatus('error');
+                          setPushFeedbackMsg('No se pudo contactar al servidor Web Push para la prueba.');
+                        }
+                      }}
+                      className="px-3.5 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold flex items-center gap-1.5 transition-colors shadow"
+                    >
+                      <Bell size={13} />
+                      <span>Probar Push Móvil</span>
+                    </button>
+                  </div>
+                </div>
 
                 {/* Active Broadcast Status Banner */}
                 {formData.pushNotifications?.activeNotification?.active && (
@@ -6968,7 +7058,7 @@ ${formData.songRequest?.showLocationField !== false ? '📍 Zona / Municipio: Na
                 <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
                     <div className="md:col-span-2 lg:col-span-4">
                         <InputGroup label="Nombre de la Estación / Título del Sitio">
-                        <input type="text" value={formData.general.stationName || ''} onChange={e => setFormData(prev => ({...prev, general: {...prev.general, stationName: e.target.value}}))} className="w-full bg-gray-800 border border-gray-600 text-white p-2.5 rounded-lg" placeholder="Ej: Radio Unción 87.7 FM" />
+                        <input type="text" value={formData.general.stationName || ''} onChange={e => setFormData(prev => ({...prev, general: {...prev.general, stationName: e.target.value}}))} className="w-full bg-gray-800 border border-gray-600 text-white p-2.5 rounded-lg" placeholder="Ej: Buenísima 98.7 FM" />
                         </InputGroup>
                     </div>
 

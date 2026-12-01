@@ -6,6 +6,7 @@ import { io, Socket } from 'socket.io-client';
 import { parseAndResolveStreamMetadata, resolveMusicArtwork, fetchIcecastStatusFromBrowser, isRealMusicCover, DEFAULT_RADIO_COVER } from '../utils/musicMetadata';
 import { recordListenerSession, recordPeakListenerCount } from '../utils/listenerAnalytics';
 import { SongInsightsPanel } from './SongInsightsPanel';
+import { BackgroundEffects } from './BackgroundEffects';
 
 interface MetadataState {
   title: string;
@@ -37,7 +38,7 @@ export const SmartDisplayView: React.FC = () => {
   const [currentDate, setCurrentDate] = useState('');
 
   // Metadata state
-  const stationName = config.general.stationName || "BUENÍSIMA 87.7 FM";
+  const stationName = config.general.stationName || "BUENÍSIMA 98.7 FM";
   const defaultSlogan = config.appearance.radioPlayer?.slogan || "La Radio de la Buena Vibra";
   const streamUrl = config.general.streamUrl || 'https://redradioypc.com:8010/live';
 
@@ -147,7 +148,7 @@ export const SmartDisplayView: React.FC = () => {
       return;
     }
 
-    const isGenericArtist = !artist || artist === defaultSlogan || artist === stationName || artist === 'Buenísima 87.7 FM';
+    const isGenericArtist = !artist || artist === defaultSlogan || artist === stationName || artist === 'Buenísima 98.7 FM';
     if (rawTitle) {
       const resolved = await parseAndResolveStreamMetadata(rawTitle, stationName, defaultSlogan);
       persistMeta({ title: resolved.title, artist: resolved.artist, cover: resolved.cover });
@@ -181,7 +182,7 @@ export const SmartDisplayView: React.FC = () => {
       const contentType = res.headers.get('content-type') || '';
       if (res.ok && contentType.includes('application/json')) {
         const data = await res.json();
-        const isGeneric = !data?.title || data.title === 'Sintonizando...' || (data.title === 'BUENÍSIMA 87.7 FM' && !isRealMusicCover(data.cover));
+        const isGeneric = !data?.title || data.title === 'Sintonizando...' || (data.title === 'BUENÍSIMA 98.7 FM' && !isRealMusicCover(data.cover));
         if (data && !isGeneric) {
           await applyMetadata(data);
           return;
@@ -351,8 +352,11 @@ export const SmartDisplayView: React.FC = () => {
       </div>
       <div className="absolute inset-0 bg-gradient-to-b from-[#030712]/70 via-[#030712]/35 to-[#030712]/85 -z-10 pointer-events-none" />
 
+      {/* Seasonal Theme, Backgrounds, Lights, Bambalinas & Particles */}
+      <BackgroundEffects config={config.appearance.seasonal} previewMode />
+
       {/* TOP HEADER: Station brand, Live Badge, and Digital Clock */}
-      <header className={`p-4 sm:p-6 md:p-8 flex items-center justify-between transition-opacity duration-500 ${controlsVisible ? 'opacity-100' : 'opacity-30 hover:opacity-100'}`}>
+      <header className={`relative z-20 p-4 sm:p-6 md:p-8 flex items-center justify-between transition-opacity duration-500 ${controlsVisible ? 'opacity-100' : 'opacity-30 hover:opacity-100'}`}>
         <div className="flex items-center gap-3 sm:gap-4">
           <button 
             onClick={() => { window.location.hash = '#/'; }}
@@ -391,7 +395,7 @@ export const SmartDisplayView: React.FC = () => {
       </header>
 
       {/* CENTER STAGE: Original Square Cover with Depth Glow, Spectrum Waves, Real-Time Song Title & TV Insights */}
-      <main className="flex-1 flex flex-col lg:flex-row items-center justify-center gap-5 sm:gap-8 lg:gap-12 px-5 sm:px-10 md:px-14 max-w-7xl mx-auto w-full my-auto min-h-0">
+      <main className="relative z-20 flex-1 flex flex-col lg:flex-row items-center justify-center gap-5 sm:gap-8 lg:gap-12 px-5 sm:px-10 md:px-14 max-w-7xl mx-auto w-full my-auto min-h-0">
         {/* Original Square Album Artwork Section (No Disc Effect) */}
         <div className="relative group cursor-pointer flex-shrink-0" onClick={togglePlay}>
           {/* Gaussian Ambient Glow Aura behind Square Card */}
@@ -473,7 +477,7 @@ export const SmartDisplayView: React.FC = () => {
 
           {/* WhatsApp Song Request Callout */}
           <a
-            href="https://api.whatsapp.com/send?phone=584241555789&text=%C2%A1Hola%20BUEN%C3%8DSIMA%2087.7%20FM!%20Estoy%20escuchando%20en%20pantalla%20y%20quiero%20pedir%20una%20canci%C3%B3n"
+            href="https://api.whatsapp.com/send?phone=584241555789&text=%C2%A1Hola%20BUEN%C3%8DSIMA%2098.7%20FM!%20Estoy%20escuchando%20en%20pantalla%20y%20quiero%20pedir%20una%20canci%C3%B3n"
             target="_blank"
             rel="noopener noreferrer"
             className="inline-flex items-center gap-2.5 px-5 py-2 rounded-full bg-emerald-600/90 hover:bg-emerald-500 text-white font-bold text-xs sm:text-sm shadow-xl transition-all transform hover:scale-105 active:scale-95 border border-emerald-400/30"
@@ -485,7 +489,7 @@ export const SmartDisplayView: React.FC = () => {
       </main>
 
       {/* BOTTOM CONTROL BAR: Play/Pause, Volume, Fullscreen & Google Screen Share Modal */}
-      <footer className={`p-4 sm:p-6 md:p-8 bg-black/60 backdrop-blur-xl border-t border-white/10 flex flex-col sm:flex-row items-center justify-between gap-4 transition-opacity duration-500 ${controlsVisible ? 'opacity-100' : 'opacity-0 pointer-events-none sm:opacity-20 hover:opacity-100 hover:pointer-events-auto'}`}>
+      <footer className={`relative z-20 p-4 sm:p-6 md:p-8 bg-black/60 backdrop-blur-xl border-t border-white/10 flex flex-col sm:flex-row items-center justify-between gap-4 transition-opacity duration-500 ${controlsVisible ? 'opacity-100' : 'opacity-0 pointer-events-none sm:opacity-20 hover:opacity-100 hover:pointer-events-auto'}`}>
         {/* Left: Share Link for Google Nest / TV */}
         <div className="flex items-center gap-2">
           <button 

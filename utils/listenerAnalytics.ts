@@ -11,7 +11,11 @@ import {
   where
 } from 'firebase/firestore';
 import { auth, db, hasFirebaseKeys } from '../firebase';
-import { DailyListenerStat } from '../types';
+import {
+  DailyListenerStat,
+  WhatsAppDriveSyncSummary,
+  WhatsAppSyncedMessage,
+} from '../types';
 
 export enum OperationType {
   CREATE = 'create',
@@ -176,6 +180,7 @@ export interface ListenerTrendsSummary {
   peakListeners7d: number;
   totalSongRequests7d: number;
   totalChatMessages7d: number;
+  totalWhatsappMessages7d: number;
   registeredOyentesCount: number;
   todayCount: number;
   yesterdayCount: number;
@@ -197,6 +202,7 @@ export async function fetchLast7DaysListenerTrends(): Promise<ListenerTrendsSumm
       peakListeners: 0,
       songRequests: 0,
       chatMessages: 0,
+      whatsappMessages: 0,
       updatedAt: ''
     });
   }
@@ -224,6 +230,7 @@ export async function fetchLast7DaysListenerTrends(): Promise<ListenerTrendsSumm
             peakListeners: Number(d.peakListeners || 0),
             songRequests: Number(d.songRequests || 0),
             chatMessages: Number(d.chatMessages || 0),
+            whatsappMessages: Number(d.whatsappMessages || 0),
             updatedAt: d.updatedAt || ''
           });
         }
@@ -286,6 +293,7 @@ export async function fetchLast7DaysListenerTrends(): Promise<ListenerTrendsSumm
   const peakListeners7d = days.reduce((max, d) => Math.max(max, d.peakListeners), 0);
   const totalSongRequests7d = days.reduce((acc, d) => acc + d.songRequests, 0);
   const totalChatMessages7d = days.reduce((acc, d) => acc + d.chatMessages, 0);
+  const totalWhatsappMessages7d = days.reduce((acc, d) => acc + (d.whatsappMessages || 0), 0);
   const avgDailyListeners = Math.round((totalListeners7d / 7) * 10) / 10;
 
   const todayCount = days[days.length - 1]?.totalListeners || 0;
@@ -304,9 +312,152 @@ export async function fetchLast7DaysListenerTrends(): Promise<ListenerTrendsSumm
     peakListeners7d,
     totalSongRequests7d,
     totalChatMessages7d,
+    totalWhatsappMessages7d,
     registeredOyentesCount,
     todayCount,
     yesterdayCount,
     trendPercent
   };
+}
+
+const stripUndefined = <T extends Record<string, unknown>>(obj: T): T => {
+  const clean: Record<string, unknown> = {};
+  Object.entries(obj).forEach(([k, v]) => {
+    if (v !== undefined) clean[k] = v;
+  });
+  return clean as T;
+};
+
+/**
+ * Loads the last synced WhatsApp Drive summary from Firestore (`settings/whatsapp_sync_summary`).
+ */
+export async function loadWhatsAppSyncSummaryFromFirestore(): Promise<WhatsAppDriveSyncSummary | null> {
+  if (!hasFirebaseKeys || !db) return null;
+  const path = 'settings/whatsapp_sync_summary';
+  try {
+    const snap = await getDoc(doc(db, 'settings', 'whatsapp_sync_summary'));
+    if (!snap.exists()) return null;
+    return snap.data() as WhatsAppDriveSyncSummary;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+}
+
+/**
+ * Saves synchronized WhatsApp Drive summary and updates daily `listener_stats` counts in Firestore.
+ */
+export async function saveWhatsAppSyncToFirestore(summary: WhatsAppDriveSyncSummary): Promise<void> {
+  if (!hasFirebaseKeys || !db) return;
+
+  // Keep only recent 40 messages and recent 30 daily entries so document stays compact
+  const sortedDates = Object.keys(summary.dailyCounts).sort().slice(-30);
+  const boundedDailyCounts: WhatsAppDriveSyncSummary['dailyCounts'] = {};
+  sortedDates.forEach((dk) => {
+    boundedDailyCounts[dk] = summary.dailyCounts[dk];
+  });
+
+  const cleanSummary: WhatsAppDriveSyncSummary = {
+    fileId: summary.fileId.slice(0, 256),
+    fileName: summary.fileName.slice(0, 256),
+    mimeType: summary.mimeType.slice(0, 150),
+    detectedFormat: summary.detectedFormat,
+    lastSyncedAt: summary.lastSyncedAt,
+    syncedByEmail: summary.syncedByEmail ? summary.syncedByEmail.slice(0, 150) : '',
+    totalMessages: summary.totalMessages,
+    uniqueContacts: summary.uniqueContacts,
+    songRequestsDetected: summary.songRequestsDetected,
+    dailyCounts: boundedDailyCounts,
+    recentMessages: summary.recentMessages.slice(0, 40).map((m) =>
+      stripUndefined({
+        id: m.id.slice(0, 80),
+        timestampIso: m.timestampIso,
+        dateKey: m.dateKey,
+        timeLabel: m.timeLabel,
+        sender: m.sender.slice(0, 100),
+        phone: m.phone ? m.phone.slice(0, 40) : undefined,
+        text: m.text.slice(0, 300),
+        isSongRequest: Boolean(m.isSongRequest),
+        location: m.location ? m.location.slice(0, 80) : undefined,
+      })
+    ),
+  };
+
+  const summaryPath = 'settings/whatsapp_sync_summary';
+  try {
+    await setDoc(doc(db, 'settings', 'whatsapp_sync_summary'), cleanSummary);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, summaryPath);
+  }
+
+  // Merge the last 14 days of WhatsApp Drive stats into `listener_stats/{dateKey}`
+  const last14Dates = Object.keys(boundedDailyCounts).sort().slice(-14);
+  for (const dateKey of last14Dates) {
+    const metric = boundedDailyCounts[dateKey];
+    if (!metric) continue;
+    const statPath = `listener_stats/${dateKey}`;
+    try {
+      const statRef = doc(db, 'listener_stats', dateKey);
+      const existingSnap = await getDoc(statRef);
+      const existingData = existingSnap.exists() ? (existingSnap.data() as Partial<DailyListenerStat>) : {};
+      const nextSongRequests = Math.max(Number(existingData.songRequests || 0), metric.songRequests);
+
+      await setDoc(
+        statRef,
+        {
+          date: dateKey,
+          whatsappMessages: metric.messages,
+          songRequests: nextSongRequests,
+          updatedAt: new Date().toISOString(),
+        },
+        { merge: true }
+      );
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, statPath);
+    }
+  }
+}
+
+/**
+ * Syncs unique WhatsApp contacts with valid phone numbers into the `oyentes` collection.
+ */
+export async function syncWhatsAppContactsToOyentes(messages: WhatsAppSyncedMessage[]): Promise<number> {
+  if (!hasFirebaseKeys || !db) return 0;
+
+  const uniqueByPhone = new Map<string, { name: string; phone: string; lastSeen: string }>();
+  for (const msg of messages) {
+    if (!msg.phone) continue;
+    const digits = msg.phone.replace(/\D/g, '');
+    if (digits.length < 7) continue;
+    if (!uniqueByPhone.has(digits)) {
+      uniqueByPhone.set(digits, {
+        name: msg.sender || msg.phone,
+        phone: msg.phone,
+        lastSeen: msg.timestampIso,
+      });
+    }
+    if (uniqueByPhone.size >= 100) break;
+  }
+
+  let synced = 0;
+  for (const [digits, contact] of uniqueByPhone.entries()) {
+    const docId = `wa_${digits}`;
+    const path = `oyentes/${docId}`;
+    try {
+      await setDoc(
+        doc(db, 'oyentes', docId),
+        {
+          name: contact.name.slice(0, 100),
+          phone: contact.phone.slice(0, 40),
+          lastSeen: contact.lastSeen,
+          source: 'whatsapp-drive',
+        },
+        { merge: true }
+      );
+      synced += 1;
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, path);
+    }
+  }
+
+  return synced;
 }

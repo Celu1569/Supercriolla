@@ -276,9 +276,9 @@ export const SongInsightsManagerPanel: React.FC<SongInsightsManagerPanelProps> =
               type="button"
               onClick={() => {
                 setTestArtist('La Radio de la Buena Vibra');
-                setTestTitle('BUENÍSIMA 87.7 FM');
+                setTestTitle('BUENÍSIMA 98.7 FM');
                 setPreviewArtist('La Radio de la Buena Vibra');
-                setPreviewTitle('BUENÍSIMA 87.7 FM');
+                setPreviewTitle('BUENÍSIMA 98.7 FM');
               }}
               className="px-2.5 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-gray-200 text-[11px] font-bold"
             >

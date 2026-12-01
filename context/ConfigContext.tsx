@@ -409,6 +409,19 @@ const sanitizeBrandConfig = (cfg: SiteConfig): SiteConfig => {
     if (!Array.isArray(c.pushNotifications.history)) c.pushNotifications.history = [];
   }
 
+  // WhatsApp Google Drive Sync settings
+  if (!c.whatsappDriveSync) {
+    c.whatsappDriveSync = { fileId: '', fileName: '', mimeType: '', preferredEmail: '', autoSyncOnConnect: false };
+  } else {
+    c.whatsappDriveSync = {
+      fileId: typeof c.whatsappDriveSync.fileId === 'string' ? c.whatsappDriveSync.fileId : '',
+      fileName: typeof c.whatsappDriveSync.fileName === 'string' ? c.whatsappDriveSync.fileName : '',
+      mimeType: typeof c.whatsappDriveSync.mimeType === 'string' ? c.whatsappDriveSync.mimeType : '',
+      preferredEmail: typeof c.whatsappDriveSync.preferredEmail === 'string' ? c.whatsappDriveSync.preferredEmail : '',
+      autoSyncOnConnect: Boolean(c.whatsappDriveSync.autoSyncOnConnect),
+    };
+  }
+
   return c;
 };
 

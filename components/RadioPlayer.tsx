@@ -107,7 +107,7 @@ export const RadioPlayer: React.FC<RadioPlayerProps> = ({ onOpenSongRequest }) =
                 {displayTitle}
               </h3>
               <p className="text-xs text-gray-400 font-mono">
-                {stationName} • 87.7 FM
+                {stationName} • 98.7 FM
               </p>
             </div>
           </div>

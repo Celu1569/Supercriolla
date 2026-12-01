@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { Bell, BellRing, X, ExternalLink, Sparkles, Radio, Gift, Megaphone, Newspaper, CheckCircle2 } from 'lucide-react';
+import { Bell, BellRing, X, ExternalLink, Sparkles, Radio, Gift, Megaphone, Newspaper, CheckCircle2, Smartphone } from 'lucide-react';
 import { io, Socket } from 'socket.io-client';
 import { useConfig } from '../context/ConfigContext';
 import { LivePushNotification, PushCategory } from '../types';
@@ -7,10 +7,30 @@ import { resolveDirectImageUrl } from '../utils/imageUrl';
 
 const LAST_SEEN_PUSH_KEY = 'buenisima_last_seen_push_id';
 const PROMPT_DISMISSED_AT_KEY = 'buenisima_push_prompt_dismissed_at';
+const FALLBACK_PNG_ICON = '/images/pwa-192x192.png';
 
 interface LivePushManagerProps {
   onNavigateSection?: (sectionId: string) => void;
 }
+
+const urlBase64ToUint8Array = (base64String: string): Uint8Array => {
+  const padding = '='.repeat((4 - (base64String.length % 4)) % 4);
+  const base64 = (base64String + padding).replace(/-/g, '+').replace(/_/g, '/');
+  const rawData = window.atob(base64);
+  const outputArray = new Uint8Array(rawData.length);
+  for (let i = 0; i < rawData.length; ++i) {
+    outputArray[i] = rawData.charCodeAt(i);
+  }
+  return outputArray;
+};
+
+const sanitizePushIcon = (rawUrl?: string): string => {
+  const resolved = rawUrl ? resolveDirectImageUrl(rawUrl) : '';
+  if (!resolved || resolved.toLowerCase().endsWith('.svg')) {
+    return FALLBACK_PNG_ICON;
+  }
+  return resolved;
+};
 
 const playNotificationChime = () => {
   try {
@@ -98,6 +118,15 @@ export const LivePushManager: React.FC<LivePushManagerProps> = ({ onNavigateSect
   const pushConfig = config.pushNotifications;
   const isEnabled = pushConfig?.enabled !== false;
 
+  const isIOS =
+    typeof navigator !== 'undefined' &&
+    /iPad|iPhone|iPod/.test(navigator.userAgent) &&
+    !(window as unknown as { MSStream?: unknown }).MSStream;
+  const isStandalone =
+    typeof window !== 'undefined' &&
+    (window.matchMedia?.('(display-mode: standalone)').matches ||
+      Boolean((navigator as unknown as { standalone?: boolean }).standalone));
+
   const [permission, setPermission] = useState<NotificationPermission | 'unsupported'>(() => {
     if (typeof window === 'undefined' || !('Notification' in window)) return 'unsupported';
     return Notification.permission;
@@ -117,13 +146,176 @@ export const LivePushManager: React.FC<LivePushManagerProps> = ({ onNavigateSect
 
   const [visibleToast, setVisibleToast] = useState<LivePushNotification | null>(null);
   const [optInSuccessBanner, setOptInSuccessBanner] = useState(false);
+  const [optInErrorMsg, setOptInErrorMsg] = useState('');
+  const [isSubscribing, setIsSubscribing] = useState(false);
+  const [isWebPushSynced, setIsWebPushSynced] = useState(false);
   const [isHovered, setIsHovered] = useState(false);
 
   const triggeredIdsRef = useRef<Set<string>>(new Set());
   const autoHideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const swRegRef = useRef<ServiceWorkerRegistration | null>(null);
+
+  const ensureServiceWorker = useCallback(async (): Promise<ServiceWorkerRegistration | null> => {
+    if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return null;
+    try {
+      if (swRegRef.current) return swRegRef.current;
+      const existing = await navigator.serviceWorker.getRegistration('/');
+      const reg = existing || (await navigator.serviceWorker.register('/sw.js', { scope: '/' }));
+      swRegRef.current = reg;
+      return reg;
+    } catch (err) {
+      console.warn('Service Worker registration error:', err);
+      return null;
+    }
+  }, []);
+
+  // Register Service Worker on mount
+  useEffect(() => {
+    if (!isEnabled) return;
+    ensureServiceWorker();
+  }, [isEnabled, ensureServiceWorker]);
+
+  // Sync Web Push subscription (VAPID) with backend server
+  const syncWebPushSubscription = useCallback(async (): Promise<boolean> => {
+    if (
+      typeof window === 'undefined' ||
+      !('Notification' in window) ||
+      Notification.permission !== 'granted' ||
+      !('serviceWorker' in navigator) ||
+      !('PushManager' in window)
+    ) {
+      return false;
+    }
+
+    try {
+      const reg = (await ensureServiceWorker()) || (await navigator.serviceWorker.ready);
+      if (!reg || !reg.pushManager) return false;
+
+      const keyRes = await fetch('/api/push/vapid-public-key', {
+        headers: { Accept: 'application/json' },
+      });
+      const contentType = keyRes.headers.get('content-type') || '';
+      if (!keyRes.ok || !contentType.includes('application/json')) {
+        return false;
+      }
+      const { publicKey } = await keyRes.json();
+      if (!publicKey) return false;
+
+      const applicationServerKey = urlBase64ToUint8Array(publicKey);
+      let subscription = await reg.pushManager.getSubscription();
+
+      if (!subscription) {
+        subscription = await reg.pushManager.subscribe({
+          userVisibleOnly: true,
+          applicationServerKey: applicationServerKey as BufferSource,
+        });
+      }
+
+      if (!subscription) return false;
+
+      const subRes = await fetch('/api/push/subscribe', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          subscription: subscription.toJSON(),
+          userAgent: navigator.userAgent,
+        }),
+      });
+
+      if (subRes.ok) {
+        setIsWebPushSynced(true);
+        return true;
+      }
+    } catch (err) {
+      console.warn('Web Push subscription sync warning:', err);
+    }
+    return false;
+  }, [ensureServiceWorker]);
+
+  // Auto-sync subscription for users who already granted notification permission
+  useEffect(() => {
+    if (!isEnabled) return;
+    if (permission === 'granted') {
+      syncWebPushSubscription();
+    }
+  }, [isEnabled, permission, syncWebPushSubscription]);
+
+  // Show OS notification via ServiceWorkerRegistration.showNotification (works on Android & iOS PWA; avoids mobile `new Notification` Illegal constructor)
+  const showOsNotification = useCallback(
+    async (
+      title: string,
+      options: {
+        body: string;
+        icon?: string;
+        badge?: string;
+        image?: string;
+        tag?: string;
+        actionUrl?: string;
+        pushId?: string;
+      }
+    ) => {
+      if (typeof window === 'undefined' || !('Notification' in window) || Notification.permission !== 'granted') {
+        return;
+      }
+
+      const safeIcon = sanitizePushIcon(options.icon);
+      const swOptions: NotificationOptions & { renotify?: boolean; vibrate?: number[]; image?: string } = {
+        body: options.body,
+        icon: safeIcon,
+        badge: FALLBACK_PNG_ICON,
+        tag: options.tag || options.pushId || 'buenisima-live',
+        renotify: true,
+        vibrate: [200, 100, 200],
+        data: {
+          url: options.actionUrl || '/',
+          pushId: options.pushId,
+        },
+      };
+
+      if (options.image && options.image.startsWith('http')) {
+        swOptions.image = options.image;
+      }
+
+      try {
+        if ('serviceWorker' in navigator) {
+          const reg = (await ensureServiceWorker()) || (await navigator.serviceWorker.ready);
+          if (reg && typeof reg.showNotification === 'function') {
+            await reg.showNotification(title, swOptions);
+            return;
+          }
+        }
+      } catch (err) {
+        console.warn('SW showNotification fallback:', err);
+      }
+
+      // Desktop-only fallback when Service Worker is unavailable
+      try {
+        const nativeNotif = new Notification(title, {
+          body: options.body,
+          icon: safeIcon,
+          badge: FALLBACK_PNG_ICON,
+          tag: options.tag,
+        });
+        nativeNotif.onclick = () => {
+          window.focus();
+          if (options.actionUrl) {
+            if (options.actionUrl.startsWith('#') && onNavigateSection) {
+              onNavigateSection(options.actionUrl.replace('#', ''));
+            } else {
+              window.open(options.actionUrl, '_blank', 'noopener,noreferrer');
+            }
+          }
+          nativeNotif.close();
+        };
+      } catch {
+        // Mobile browsers without SW throw Illegal constructor on `new Notification`
+      }
+    },
+    [ensureServiceWorker, onNavigateSection]
+  );
 
   const triggerNotification = useCallback(
-    (incoming: LivePushNotification | null | undefined) => {
+    (incoming: LivePushNotification | null | undefined, fromServiceWorkerPush = false) => {
       if (!isEnabled || !incoming || !incoming.active || !incoming.id || !incoming.title) return;
 
       // Prevent duplicate triggers for the same push ID in this browser/session
@@ -160,36 +352,38 @@ export const LivePushManager: React.FC<LivePushManagerProps> = ({ onNavigateSect
         playNotificationChime();
       }
 
-      // Fire real Browser OS Notification when permission is granted
-      if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted') {
-        try {
-          const iconUrl = resolveDirectImageUrl(
-            incoming.imageUrl || pushConfig?.defaultIconUrl || config.navigation.logoUrl || ''
-          );
-          const nativeNotif = new Notification(incoming.title, {
-            body: incoming.message,
-            icon: iconUrl || undefined,
-            badge: iconUrl || undefined,
-            tag: incoming.id,
-          });
-          nativeNotif.onclick = () => {
-            window.focus();
-            if (incoming.actionUrl) {
-              if (incoming.actionUrl.startsWith('#') && onNavigateSection) {
-                onNavigateSection(incoming.actionUrl.replace('#', ''));
-              } else {
-                window.open(incoming.actionUrl, '_blank', 'noopener,noreferrer');
-              }
-            }
-            nativeNotif.close();
-          };
-        } catch (err) {
-          console.warn('Browser Notification error:', err);
-        }
+      // When triggered from Firestore/Socket while app is open, also fire SW OS notification unless SW Push already showed it
+      if (!fromServiceWorkerPush && permission === 'granted') {
+        showOsNotification(incoming.title, {
+          body: incoming.message,
+          icon: incoming.imageUrl || pushConfig?.defaultIconUrl || config.navigation.logoUrl,
+          image: incoming.imageUrl ? resolveDirectImageUrl(incoming.imageUrl) : undefined,
+          tag: incoming.id,
+          pushId: incoming.id,
+          actionUrl: incoming.actionUrl,
+        });
       }
     },
-    [isEnabled, pushConfig?.playSound, pushConfig?.defaultIconUrl, config.navigation.logoUrl, onNavigateSection]
+    [isEnabled, permission, pushConfig?.playSound, pushConfig?.defaultIconUrl, config.navigation.logoUrl, showOsNotification]
   );
+
+  // Listen to messages from Service Worker (push received in background / notification clicked)
+  useEffect(() => {
+    if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
+    const handleSwMessage = (event: MessageEvent) => {
+      const data = event.data;
+      if (!data) return;
+      if (data.type === 'PUSH_RECEIVED' && data.payload) {
+        triggerNotification({ ...data.payload, active: true }, true);
+      } else if (data.type === 'NAVIGATE_SECTION' && data.section && onNavigateSection) {
+        onNavigateSection(data.section);
+      }
+    };
+    navigator.serviceWorker.addEventListener('message', handleSwMessage);
+    return () => {
+      navigator.serviceWorker.removeEventListener('message', handleSwMessage);
+    };
+  }, [triggerNotification, onNavigateSection]);
 
   // 1. Watch Firestore realtime config.pushNotifications.activeNotification
   useEffect(() => {
@@ -253,32 +447,40 @@ export const LivePushManager: React.FC<LivePushManagerProps> = ({ onNavigateSect
   }, [visibleToast, isHovered, pushConfig?.defaultDurationSeconds]);
 
   const handleRequestPermission = async () => {
+    setOptInErrorMsg('');
     if (typeof window === 'undefined' || !('Notification' in window)) {
       setPermission('unsupported');
+      if (isIOS && !isStandalone) {
+        setOptInErrorMsg('En iPhone/iPad: toca Compartir → "Agregar a pantalla de inicio" para activar alertas.');
+      }
       return;
     }
+
+    setIsSubscribing(true);
     try {
+      await ensureServiceWorker();
       const result = await Notification.requestPermission();
       setPermission(result);
       if (result === 'granted') {
         setPromptDismissed(true);
+        await syncWebPushSubscription();
         setOptInSuccessBanner(true);
         playNotificationChime();
-        try {
-          const icon = resolveDirectImageUrl(pushConfig?.defaultIconUrl || config.navigation.logoUrl || '');
-          new Notification(config.general.stationName || 'Buenísima 87.7 FM', {
-            body: '¡Alertas activadas! Recibirás estrenos, concursos y avisos en vivo.',
-            icon: icon || undefined,
-          });
-        } catch {
-          // Ignore
-        }
-        setTimeout(() => setOptInSuccessBanner(false), 4500);
+        await showOsNotification(config.general.stationName || 'Buenísima 98.7 FM', {
+          body: '¡Alertas activadas en tu dispositivo! Recibirás estrenos, concursos y avisos en vivo.',
+          icon: pushConfig?.defaultIconUrl || config.navigation.logoUrl,
+          tag: 'buenisima-optin-welcome',
+          actionUrl: '#hero',
+        });
+        setTimeout(() => setOptInSuccessBanner(false), 5000);
       } else if (result === 'denied') {
         setPromptDismissed(true);
+        setOptInErrorMsg('Permiso bloqueado en tu navegador. Actívalo en Configuración del sitio.');
       }
     } catch {
-      // Ignore permission request failure
+      setOptInErrorMsg('No se pudieron activar las notificaciones en este navegador.');
+    } finally {
+      setIsSubscribing(false);
     }
   };
 
@@ -309,15 +511,17 @@ export const LivePushManager: React.FC<LivePushManagerProps> = ({ onNavigateSect
 
   if (!isEnabled) return null;
 
+  const showIOSInstallHint = isIOS && !isStandalone && permission === 'unsupported';
+
   const showOptInCard =
     pushConfig?.showOptInPrompt !== false &&
-    permission === 'default' &&
+    (permission === 'default' || showIOSInstallHint) &&
     !promptDismissed;
 
   const showFloatingBell =
     !showOptInCard &&
     !visibleToast &&
-    (permission === 'default' || Boolean(pushConfig?.activeNotification?.active));
+    (permission === 'default' || permission === 'granted' || Boolean(pushConfig?.activeNotification?.active));
 
   const categoryMeta = getCategoryMeta(visibleToast?.category, visibleToast?.badgeText);
   const CategoryIcon = categoryMeta.icon;
@@ -394,7 +598,9 @@ export const LivePushManager: React.FC<LivePushManagerProps> = ({ onNavigateSect
         <div className="fixed bottom-4 left-4 sm:bottom-6 sm:left-6 z-[95] bg-emerald-950/95 border border-emerald-500/40 text-white px-4 py-3 rounded-2xl shadow-2xl flex items-center gap-3 max-w-xs animate-fade-in-up">
           <CheckCircle2 size={20} className="text-emerald-400 flex-shrink-0" />
           <p className="text-xs font-medium">
-            ¡Alertas activadas! Ya estás conectado a nuestras notificaciones en vivo.
+            {isWebPushSynced
+              ? '¡Alertas móviles activadas! Te llegarán incluso con el navegador cerrado.'
+              : '¡Alertas activadas! Ya estás conectado a nuestras notificaciones en vivo.'}
           </p>
         </div>
       )}
@@ -413,26 +619,49 @@ export const LivePushManager: React.FC<LivePushManagerProps> = ({ onNavigateSect
 
           <div className="flex items-start gap-3 pr-5">
             <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-amber-500 to-orange-600 flex items-center justify-center flex-shrink-0 shadow-lg shadow-amber-900/30">
-              <BellRing size={19} className="text-white animate-bounce" />
+              {showIOSInstallHint ? (
+                <Smartphone size={19} className="text-white" />
+              ) : (
+                <BellRing size={19} className="text-white animate-bounce" />
+              )}
             </div>
             <div>
               <h4 className="text-sm font-black text-white leading-tight">
                 {pushConfig?.optInTitle || '¡Activa las Alertas En Vivo!'}
               </h4>
               <p className="text-[11px] text-gray-300 mt-1 leading-relaxed">
-                {pushConfig?.optInSubtitle || 'Entérate al instante de estrenos, concursos, saludos y programas en vivo.'}
+                {showIOSInstallHint
+                  ? 'En iPhone/iPad: toca el botón Compartir y elige "Agregar a pantalla de inicio" para recibir notificaciones.'
+                  : pushConfig?.optInSubtitle || 'Entérate al instante en tu celular de estrenos, concursos, saludos y programas en vivo.'}
               </p>
             </div>
           </div>
 
+          {optInErrorMsg && (
+            <p className="mt-2 text-[11px] text-amber-300 bg-amber-500/10 border border-amber-500/30 rounded-lg px-2.5 py-1.5">
+              {optInErrorMsg}
+            </p>
+          )}
+
           <div className="mt-3 flex items-center gap-2">
-            <button
-              type="button"
-              onClick={handleRequestPermission}
-              className="flex-1 bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-400 hover:to-orange-400 text-slate-950 font-black text-xs py-2 px-3 rounded-xl transition-all shadow-md"
-            >
-              {pushConfig?.optInButtonText || 'Activar Alertas'}
-            </button>
+            {!showIOSInstallHint ? (
+              <button
+                type="button"
+                disabled={isSubscribing}
+                onClick={handleRequestPermission}
+                className="flex-1 bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-400 hover:to-orange-400 text-slate-950 font-black text-xs py-2 px-3 rounded-xl transition-all shadow-md disabled:opacity-60"
+              >
+                {isSubscribing ? 'Activando...' : pushConfig?.optInButtonText || 'Activar Alertas'}
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={handleDismissPrompt}
+                className="flex-1 bg-amber-500/20 border border-amber-400/40 text-amber-200 font-bold text-xs py-2 px-3 rounded-xl transition-all"
+              >
+                Entendido
+              </button>
+            )}
             <button
               type="button"
               onClick={handleDismissPrompt}
@@ -453,18 +682,28 @@ export const LivePushManager: React.FC<LivePushManagerProps> = ({ onNavigateSect
               setVisibleToast(pushConfig.activeNotification);
             } else if (permission === 'default') {
               handleRequestPermission();
+            } else if (permission === 'granted') {
+              syncWebPushSubscription().then(() => {
+                setOptInSuccessBanner(true);
+                setTimeout(() => setOptInSuccessBanner(false), 3500);
+              });
             }
           }}
           title={
             pushConfig?.activeNotification?.active
               ? 'Ver anuncio en vivo'
-              : 'Activar alertas en vivo'
+              : permission === 'granted'
+                ? 'Alertas activadas en este dispositivo'
+                : 'Activar alertas en vivo'
           }
           className="fixed bottom-4 left-4 sm:bottom-6 sm:left-6 z-[88] w-11 h-11 rounded-full bg-[#0d1424]/90 hover:bg-amber-500 text-amber-400 hover:text-slate-950 border border-amber-500/40 shadow-xl flex items-center justify-center transition-all hover:scale-105"
         >
           <Bell size={19} />
           {pushConfig?.activeNotification?.active && (
             <span className="absolute -top-0.5 -right-0.5 w-3 h-3 rounded-full bg-red-500 border-2 border-[#0d1424] animate-ping" />
+          )}
+          {!pushConfig?.activeNotification?.active && permission === 'granted' && (
+            <span className="absolute -bottom-0.5 -right-0.5 w-3 h-3 rounded-full bg-emerald-500 border-2 border-[#0d1424]" />
           )}
         </button>
       )}

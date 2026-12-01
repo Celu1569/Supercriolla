@@ -6,6 +6,10 @@ import { fileURLToPath } from "url";
 import axios from "axios";
 import https from "https";
 import process from "process";
+import fs from "fs";
+import * as webpushMod from "web-push";
+
+const webpush = ((webpushMod as unknown as { default?: typeof webpushMod }).default || webpushMod);
 
 // Globally ignore TLS unauthorized errors for 3P radio streams that often have bad certs
 process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0';
@@ -113,7 +117,7 @@ async function startServer() {
   const DEFAULT_COVER = "https://i.ibb.co/kVQLN1F1/Logo-Buenisima-esfera-512x256.png";
   let cachedMetadata = { 
     title: "Sintonizando...", 
-    artist: "BUENÍSIMA 87.7 FM", 
+    artist: "BUENÍSIMA 98.7 FM", 
     cover: DEFAULT_COVER,
     updatedAt: Date.now()
   };
@@ -319,7 +323,7 @@ async function startServer() {
     const fallback = {
       cover: DEFAULT_COVER,
       title: formatTitleCase(cB || cA) || "En Vivo",
-      artist: cB ? formatTitleCase(cA) : "Buenísima 87.7 FM"
+      artist: cB ? formatTitleCase(cA) : "Buenísima 98.7 FM"
     };
     serverArtworkCache.set(cacheKey, { data: fallback, expiresAt: Date.now() + 45 * 1000 });
     return fallback;
@@ -484,7 +488,7 @@ async function startServer() {
       
       const finalResult = {
         title: musicData.title || formatTitleCase(partB || partA) || "En Vivo",
-        artist: musicData.artist || (partB ? formatTitleCase(partA) : "BUENÍSIMA 87.7 FM"),
+        artist: musicData.artist || (partB ? formatTitleCase(partA) : "BUENÍSIMA 98.7 FM"),
         cover: musicData.cover || DEFAULT_COVER,
         updatedAt: Date.now()
       };
@@ -802,7 +806,138 @@ async function startServer() {
     res.json(Array.from(leadsMap.values()));
   });
 
-  // Live Push Notifications real-time relay (complements Firestore settings/config)
+  // Web Push (VAPID) + Live Push Notifications real-time relay
+  const VAPID_KEYS_PATH = path.join(__dirname, ".vapid-keys.json");
+  const PUSH_SUBS_PATH = path.join(__dirname, ".push-subscriptions.json");
+
+  interface StoredPushSubscription {
+    endpoint: string;
+    expirationTime?: number | null;
+    keys: {
+      p256dh: string;
+      auth: string;
+    };
+    createdAt?: string;
+    updatedAt?: string;
+    userAgent?: string;
+  }
+
+  let vapidKeys: { publicKey: string; privateKey: string } = {
+    publicKey: process.env.VAPID_PUBLIC_KEY || "",
+    privateKey: process.env.VAPID_PRIVATE_KEY || "",
+  };
+
+  if (!vapidKeys.publicKey || !vapidKeys.privateKey) {
+    try {
+      if (fs.existsSync(VAPID_KEYS_PATH)) {
+        const saved = JSON.parse(fs.readFileSync(VAPID_KEYS_PATH, "utf-8"));
+        if (saved?.publicKey && saved?.privateKey) {
+          vapidKeys = saved;
+        }
+      }
+    } catch (_) {}
+  }
+
+  if (!vapidKeys.publicKey || !vapidKeys.privateKey) {
+    vapidKeys = webpush.generateVAPIDKeys();
+    try {
+      fs.writeFileSync(VAPID_KEYS_PATH, JSON.stringify(vapidKeys, null, 2), "utf-8");
+      console.log("[WebPush] Generated and persisted new VAPID keys.");
+    } catch (err) {
+      console.warn("[WebPush] Could not write .vapid-keys.json:", err);
+    }
+  }
+
+  try {
+    webpush.setVapidDetails(
+      process.env.VAPID_SUBJECT || "mailto:contacto@buenisima987fm.com",
+      vapidKeys.publicKey,
+      vapidKeys.privateKey
+    );
+  } catch (err) {
+    console.error("[WebPush] Failed to configure VAPID details:", err);
+  }
+
+  const loadPushSubscriptions = (): StoredPushSubscription[] => {
+    try {
+      if (fs.existsSync(PUSH_SUBS_PATH)) {
+        const parsed = JSON.parse(fs.readFileSync(PUSH_SUBS_PATH, "utf-8"));
+        if (Array.isArray(parsed)) {
+          return parsed.filter((s) => s?.endpoint && s?.keys?.p256dh && s?.keys?.auth);
+        }
+      }
+    } catch (_) {}
+    return [];
+  };
+
+  let pushSubscriptions: StoredPushSubscription[] = loadPushSubscriptions();
+
+  const savePushSubscriptions = () => {
+    try {
+      fs.writeFileSync(PUSH_SUBS_PATH, JSON.stringify(pushSubscriptions, null, 2), "utf-8");
+    } catch (err) {
+      console.warn("[WebPush] Failed saving subscriptions:", err);
+    }
+  };
+
+  const sendWebPushBroadcast = async (payload: any) => {
+    if (pushSubscriptions.length === 0) {
+      return { sent: 0, failed: 0, totalSubscribers: 0 };
+    }
+
+    const notificationJson = JSON.stringify({
+      id: payload.id,
+      title: payload.title,
+      message: payload.message,
+      badgeText: payload.badgeText,
+      category: payload.category,
+      imageUrl: payload.imageUrl,
+      actionLabel: payload.actionLabel,
+      actionUrl: payload.actionUrl || "/",
+      sentAt: payload.sentAt || new Date().toISOString(),
+    });
+
+    let sent = 0;
+    let failed = 0;
+    const staleEndpoints = new Set<string>();
+
+    await Promise.all(
+      pushSubscriptions.map(async (sub) => {
+        try {
+          await webpush.sendNotification(
+            {
+              endpoint: sub.endpoint,
+              expirationTime: sub.expirationTime ?? null,
+              keys: sub.keys,
+            },
+            notificationJson,
+            { TTL: 60 * 60 * 12 }
+          );
+          sent++;
+        } catch (err: any) {
+          failed++;
+          const status = err?.statusCode;
+          if (status === 404 || status === 410 || status === 403 || status === 401) {
+            staleEndpoints.add(sub.endpoint);
+          } else {
+            console.warn("[WebPush] Delivery error:", status || err?.message);
+          }
+        }
+      })
+    );
+
+    if (staleEndpoints.size > 0) {
+      pushSubscriptions = pushSubscriptions.filter((s) => !staleEndpoints.has(s.endpoint));
+      savePushSubscriptions();
+    }
+
+    return {
+      sent,
+      failed,
+      totalSubscribers: pushSubscriptions.length,
+    };
+  };
+
   let activeLivePush: any = null;
 
   io.on("connection", (socket) => {
@@ -831,6 +966,7 @@ async function startServer() {
         active: payload.active !== false
       };
       io.emit("live-push", activeLivePush);
+      sendWebPushBroadcast(activeLivePush).catch(() => {});
     });
     socket.on("clear-live-push", () => {
       activeLivePush = null;
@@ -838,11 +974,85 @@ async function startServer() {
     });
   });
 
+  app.get("/api/push/vapid-public-key", (_req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    res.json({ publicKey: vapidKeys.publicKey });
+  });
+
+  app.get("/api/push/stats", (_req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    res.json({ subscriberCount: pushSubscriptions.length });
+  });
+
+  app.post("/api/push/subscribe", (req, res) => {
+    const sub = req.body?.subscription || req.body;
+    if (!sub || typeof sub.endpoint !== "string" || !sub.keys?.p256dh || !sub.keys?.auth) {
+      return res.status(400).json({ error: "Suscripción Push inválida." });
+    }
+
+    const now = new Date().toISOString();
+    const existingIdx = pushSubscriptions.findIndex((s) => s.endpoint === sub.endpoint);
+    const entry: StoredPushSubscription = {
+      endpoint: sub.endpoint,
+      expirationTime: sub.expirationTime ?? null,
+      keys: {
+        p256dh: String(sub.keys.p256dh),
+        auth: String(sub.keys.auth),
+      },
+      userAgent: typeof req.body?.userAgent === "string" ? req.body.userAgent.slice(0, 220) : undefined,
+      createdAt: existingIdx >= 0 ? pushSubscriptions[existingIdx].createdAt : now,
+      updatedAt: now,
+    };
+
+    if (existingIdx >= 0) {
+      pushSubscriptions[existingIdx] = entry;
+    } else {
+      pushSubscriptions.push(entry);
+    }
+    savePushSubscriptions();
+
+    return res.json({ ok: true, subscriberCount: pushSubscriptions.length });
+  });
+
+  app.post("/api/push/unsubscribe", (req, res) => {
+    const endpoint = req.body?.endpoint;
+    if (typeof endpoint === "string" && endpoint) {
+      pushSubscriptions = pushSubscriptions.filter((s) => s.endpoint !== endpoint);
+      savePushSubscriptions();
+    }
+    return res.json({ ok: true, subscriberCount: pushSubscriptions.length });
+  });
+
+  app.post("/api/push/test", async (req, res) => {
+    const testPayload = {
+      id: `push-test-${Date.now()}`,
+      title: "BUENÍSIMA 98.7 FM • Prueba Push",
+      message: "¡Tu celular está recibiendo notificaciones en vivo correctamente!",
+      badgeText: "PRUEBA",
+      category: "alert",
+      actionUrl: "/",
+      sentAt: new Date().toISOString(),
+    };
+
+    const singleSub = req.body?.subscription;
+    if (singleSub?.endpoint && singleSub?.keys?.p256dh && singleSub?.keys?.auth) {
+      try {
+        await webpush.sendNotification(singleSub, JSON.stringify(testPayload), { TTL: 300 });
+        return res.json({ ok: true, sent: 1, failed: 0, totalSubscribers: pushSubscriptions.length });
+      } catch (err: any) {
+        return res.status(500).json({ ok: false, error: err?.message || "No se pudo enviar prueba Push." });
+      }
+    }
+
+    const stats = await sendWebPushBroadcast(testPayload);
+    return res.json({ ok: true, ...stats });
+  });
+
   app.get("/api/push/latest", (_req, res) => {
     res.json({ notification: activeLivePush });
   });
 
-  app.post("/api/push", (req, res) => {
+  app.post("/api/push", async (req, res) => {
     const payload = req.body;
     if (!payload || typeof payload.title !== "string" || !payload.title.trim() || typeof payload.message !== "string" || !payload.message.trim()) {
       return res.status(400).json({ error: "Se requiere título y mensaje para enviar la notificación." });
@@ -862,7 +1072,8 @@ async function startServer() {
       active: payload.active !== false
     };
     io.emit("live-push", activeLivePush);
-    return res.json({ ok: true, notification: activeLivePush });
+    const pushStats = await sendWebPushBroadcast(activeLivePush);
+    return res.json({ ok: true, notification: activeLivePush, pushStats });
   });
 
   app.delete("/api/push", (_req, res) => {

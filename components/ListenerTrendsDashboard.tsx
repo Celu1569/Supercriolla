@@ -16,8 +16,9 @@ import {
 } from 'lucide-react';
 import { fetchLast7DaysListenerTrends, ListenerTrendsSummary } from '../utils/listenerAnalytics';
 import { useConfig } from '../context/ConfigContext';
+import { WhatsAppDriveSyncCard } from './WhatsAppDriveSyncCard';
 
-type ChartMetric = 'totalListeners' | 'peakListeners' | 'engagement';
+type ChartMetric = 'totalListeners' | 'peakListeners' | 'engagement' | 'whatsappMessages';
 
 const formatShortDay = (isoDate: string): { weekday: string; shortDate: string } => {
   try {
@@ -87,7 +88,8 @@ export const ListenerTrendsDashboard: React.FC = () => {
     const d = days[idx];
     if (!d) return 0;
     if (metric === 'peakListeners') return d.peakListeners;
-    if (metric === 'engagement') return d.songRequests + d.chatMessages;
+    if (metric === 'whatsappMessages') return d.whatsappMessages || 0;
+    if (metric === 'engagement') return d.songRequests + d.chatMessages + (d.whatsappMessages || 0);
     return d.totalListeners;
   };
 
@@ -125,9 +127,11 @@ export const ListenerTrendsDashboard: React.FC = () => {
   const activeMetricColor =
     metric === 'peakListeners'
       ? { stroke: '#34d399', fillStart: 'rgba(52, 211, 153, 0.35)', fillEnd: 'rgba(52, 211, 153, 0.0)', bar: 'rgba(52, 211, 153, 0.16)', label: 'Pico Simultáneo' }
-      : metric === 'engagement'
-        ? { stroke: '#a78bfa', fillStart: 'rgba(167, 139, 250, 0.35)', fillEnd: 'rgba(167, 139, 250, 0.0)', bar: 'rgba(167, 139, 250, 0.16)', label: 'Pedidos + Chat' }
-        : { stroke: '#fbbf24', fillStart: 'rgba(251, 191, 36, 0.35)', fillEnd: 'rgba(251, 191, 36, 0.0)', bar: 'rgba(251, 191, 36, 0.16)', label: 'Oyentes Totales' };
+      : metric === 'whatsappMessages'
+        ? { stroke: '#22c55e', fillStart: 'rgba(34, 197, 94, 0.35)', fillEnd: 'rgba(34, 197, 94, 0.0)', bar: 'rgba(34, 197, 94, 0.16)', label: 'WhatsApp Drive' }
+        : metric === 'engagement'
+          ? { stroke: '#a78bfa', fillStart: 'rgba(167, 139, 250, 0.35)', fillEnd: 'rgba(167, 139, 250, 0.0)', bar: 'rgba(167, 139, 250, 0.16)', label: 'Pedidos + Chat + WA' }
+          : { stroke: '#fbbf24', fillStart: 'rgba(251, 191, 36, 0.35)', fillEnd: 'rgba(251, 191, 36, 0.0)', bar: 'rgba(251, 191, 36, 0.16)', label: 'Oyentes Totales' };
 
   const activeDay = hoveredIdx !== null ? days[hoveredIdx] : null;
 
@@ -254,14 +258,18 @@ export const ListenerTrendsDashboard: React.FC = () => {
             </div>
           </div>
           <div className="text-3xl font-black text-white">
-            {loading && !summary ? '...' : (summary?.totalSongRequests7d ?? 0) + (summary?.totalChatMessages7d ?? 0)}
+            {loading && !summary ? '...' : (summary?.totalSongRequests7d ?? 0) + (summary?.totalChatMessages7d ?? 0) + (summary?.totalWhatsappMessages7d ?? 0)}
           </div>
           <p className="text-xs text-gray-500 mt-2">
-            <strong className="text-emerald-400">{summary?.totalSongRequests7d ?? 0}</strong> pedidos WhatsApp ·{' '}
-            <strong className="text-violet-400">{summary?.totalChatMessages7d ?? 0}</strong> mensajes chat
+            <strong className="text-emerald-400">{summary?.totalWhatsappMessages7d ?? 0}</strong> WA Drive ·{' '}
+            <strong className="text-amber-400">{summary?.totalSongRequests7d ?? 0}</strong> pedidos ·{' '}
+            <strong className="text-violet-400">{summary?.totalChatMessages7d ?? 0}</strong> chat
           </p>
         </div>
       </div>
+
+      {/* WhatsApp & Google Drive Messaging Sync */}
+      <WhatsAppDriveSyncCard onSynced={loadTrends} />
 
       {/* Main Chart Card: Listener Trends (Last 7 Days) */}
       <div className="bg-gray-900/90 border border-gray-800 rounded-3xl p-6 shadow-2xl">
@@ -277,7 +285,7 @@ export const ListenerTrendsDashboard: React.FC = () => {
             </p>
           </div>
 
-          <div className="inline-flex bg-gray-950 p-1 rounded-xl border border-gray-800">
+          <div className="inline-flex bg-gray-950 p-1 rounded-xl border border-gray-800 flex-wrap">
             <button
               type="button"
               onClick={() => setMetric('totalListeners')}
@@ -298,12 +306,21 @@ export const ListenerTrendsDashboard: React.FC = () => {
             </button>
             <button
               type="button"
+              onClick={() => setMetric('whatsappMessages')}
+              className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
+                metric === 'whatsappMessages' ? 'bg-green-500 text-slate-950 shadow' : 'text-gray-400 hover:text-white'
+              }`}
+            >
+              WhatsApp Drive
+            </button>
+            <button
+              type="button"
               onClick={() => setMetric('engagement')}
               className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
                 metric === 'engagement' ? 'bg-violet-500 text-white shadow' : 'text-gray-400 hover:text-white'
               }`}
             >
-              Pedidos + Chat
+              Interacción Total
             </button>
           </div>
         </div>
@@ -327,6 +344,8 @@ export const ListenerTrendsDashboard: React.FC = () => {
                   <span className="font-bold text-amber-400 text-right">{activeDay.totalListeners}</span>
                   <span className="text-gray-400">Pico en vivo:</span>
                   <span className="font-bold text-emerald-400 text-right">{activeDay.peakListeners}</span>
+                  <span className="text-gray-400">WhatsApp (Drive):</span>
+                  <span className="font-bold text-green-400 text-right">{activeDay.whatsappMessages || 0}</span>
                   <span className="text-gray-400">Pedidos WhatsApp:</span>
                   <span className="font-bold text-white text-right">{activeDay.songRequests}</span>
                   <span className="text-gray-400">Mensajes Chat:</span>
@@ -515,6 +534,7 @@ export const ListenerTrendsDashboard: React.FC = () => {
                 <th className="px-6 py-3">Fecha</th>
                 <th className="px-6 py-3">Oyentes</th>
                 <th className="px-6 py-3">Pico Simultáneo</th>
+                <th className="px-6 py-3">WhatsApp (Drive)</th>
                 <th className="px-6 py-3">Pedidos WhatsApp</th>
                 <th className="px-6 py-3">Mensajes Chat</th>
                 <th className="px-6 py-3 w-48">Actividad Relativa</th>
@@ -535,6 +555,7 @@ export const ListenerTrendsDashboard: React.FC = () => {
                     </td>
                     <td className="px-6 py-3.5 font-bold text-amber-400">{day.totalListeners}</td>
                     <td className="px-6 py-3.5 text-emerald-400 font-semibold">{day.peakListeners}</td>
+                    <td className="px-6 py-3.5 text-green-400 font-bold">{day.whatsappMessages || 0}</td>
                     <td className="px-6 py-3.5 text-gray-200">{day.songRequests}</td>
                     <td className="px-6 py-3.5 text-violet-300 flex items-center gap-1.5">
                       <MessageSquare size={13} className="opacity-70" />

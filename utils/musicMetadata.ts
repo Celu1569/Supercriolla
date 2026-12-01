@@ -275,7 +275,7 @@ export async function resolveMusicArtwork(tokenA: string, tokenB: string = ''): 
  */
 export async function parseAndResolveStreamMetadata(
   rawTitle: string,
-  fallbackStation = "BUENÍSIMA 87.7 FM",
+  fallbackStation = "BUENÍSIMA 98.7 FM",
   fallbackSlogan = "La Radio de la Buena Vibra"
 ): Promise<ResolvedSong> {
   const trimmed = (rawTitle || '').trim();

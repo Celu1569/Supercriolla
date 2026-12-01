@@ -64,12 +64,35 @@
           "type": "number",
           "description": "Chat messages sent"
         },
+        "whatsappMessages": {
+          "type": "number",
+          "description": "WhatsApp messages synced from Google Drive messaging file"
+        },
         "updatedAt": {
           "type": "string",
           "description": "Last update ISO timestamp"
         }
       },
       "required": ["date", "totalListeners"]
+    },
+    "WhatsAppSyncSummary": {
+      "title": "WhatsAppSyncSummary",
+      "description": "Synchronized WhatsApp messaging metrics and recent messages from Google Drive",
+      "type": "object",
+      "properties": {
+        "fileId": { "type": "string", "maxLength": 256 },
+        "fileName": { "type": "string", "maxLength": 256 },
+        "mimeType": { "type": "string", "maxLength": 150 },
+        "detectedFormat": { "type": "string", "enum": ["json", "csv", "whatsapp-txt"] },
+        "lastSyncedAt": { "type": "string", "maxLength": 64 },
+        "syncedByEmail": { "type": "string", "maxLength": 150 },
+        "totalMessages": { "type": "number" },
+        "uniqueContacts": { "type": "number" },
+        "songRequestsDetected": { "type": "number" },
+        "dailyCounts": { "type": "object" },
+        "recentMessages": { "type": "array" }
+      },
+      "required": ["fileId", "fileName", "lastSyncedAt", "totalMessages"]
     }
   },
   "firestore": {
@@ -77,7 +100,7 @@
       "schema": {
         "$ref": "SiteConfig"
       },
-      "description": "Stores site wide settings"
+      "description": "Stores site wide settings and WhatsApp Drive sync summary"
     },
     "/listener_stats/{statDate}": {
       "schema": {

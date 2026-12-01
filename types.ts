@@ -457,6 +457,7 @@ export type SeasonThemeId =
 export type VisualEffectId =
   | 'snow'
   | 'christmas_lights'
+  | 'ornaments'
   | 'confetti'
   | 'sparkles'
   | 'fireworks'
@@ -531,6 +532,13 @@ export interface SiteConfig {
   advertising?: AdvertisingConfig;
   songRequest?: SongRequestConfig;
   pushNotifications?: PushNotificationsConfig;
+  whatsappDriveSync?: {
+    fileId?: string;
+    fileName?: string;
+    mimeType?: string;
+    preferredEmail?: string;
+    autoSyncOnConnect?: boolean;
+  };
   social: SocialLinks;
 }
 
@@ -540,5 +548,38 @@ export interface DailyListenerStat {
   peakListeners: number;  // Highest simultaneous listener count observed
   songRequests: number;   // WhatsApp song requests sent
   chatMessages: number;   // Chat messages logged that day
+  whatsappMessages?: number; // Synced WhatsApp messages from Google Drive
   updatedAt: string;      // ISO string
+}
+
+export interface WhatsAppSyncedMessage {
+  id: string;
+  timestampIso: string;
+  dateKey: string;        // 'YYYY-MM-DD'
+  timeLabel: string;      // 'HH:mm'
+  sender: string;
+  phone?: string;
+  text: string;
+  isSongRequest: boolean;
+  location?: string;
+}
+
+export interface WhatsAppDailyMetric {
+  messages: number;
+  songRequests: number;
+  uniqueSenders: number;
+}
+
+export interface WhatsAppDriveSyncSummary {
+  fileId: string;
+  fileName: string;
+  mimeType: string;
+  detectedFormat: 'json' | 'csv' | 'whatsapp-txt';
+  lastSyncedAt: string;
+  syncedByEmail?: string;
+  totalMessages: number;
+  uniqueContacts: number;
+  songRequestsDetected: number;
+  dailyCounts: Record<string, WhatsAppDailyMetric>;
+  recentMessages: WhatsAppSyncedMessage[];
 }

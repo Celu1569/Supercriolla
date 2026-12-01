@@ -145,8 +145,8 @@ export const Login: React.FC = () => {
             <form onSubmit={handleSubmit} className="space-y-4">
               {error && (
                 <div className="p-4 bg-red-900/30 border border-red-800/60 rounded-xl">
-                    <p className="text-red-400 text-sm text-center font-bold">Credenciales incorrectas.</p>
-                    <p className="text-gray-400 text-[10px] text-center mt-1 uppercase tracking-tighter">La clave de fábrica ha sido eliminada por seguridad.</p>
+                    <p className="text-red-400 text-sm text-center font-bold">Usuario o clave incorrectos.</p>
+                    <p className="text-gray-400 text-[11px] text-center mt-1">Verifica tus credenciales o usa la opción de abajo si necesitas restablecer tu clave.</p>
                 </div>
               )}
 
@@ -208,9 +208,21 @@ export const Login: React.FC = () => {
             <div className="text-gray-500 text-[10px] uppercase tracking-widest flex items-center gap-2">
                 <KeyRound size={12} /> Seguridad de Acceso Activada
             </div>
+            {!recoveryMode && (
+              <button
+                type="button"
+                onClick={() => {
+                  setError(false);
+                  setRecoveryMode(true);
+                }}
+                className="text-amber-400 hover:text-amber-300 font-semibold text-xs bg-transparent border-none cursor-pointer transition-colors"
+              >
+                ¿Necesitas configurar o restablecer tu usuario y clave?
+              </button>
+            )}
             <button 
                 onClick={handleBackToSite}
-                className="text-gray-500 hover:text-white underline bg-transparent border-none cursor-pointer transition-colors mt-2"
+                className="text-gray-500 hover:text-white underline bg-transparent border-none cursor-pointer transition-colors mt-1"
             >
                 &larr; Volver al sitio web principal
             </button>

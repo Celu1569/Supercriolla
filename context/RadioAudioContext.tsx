@@ -67,7 +67,7 @@ export const RadioAudioProvider: React.FC<{ children: ReactNode }> = ({ children
   const reconnectTimeoutRef = useRef<NodeJS.Timeout | null>(null);
   const retryCountRef = useRef(0);
 
-  const stationName = config.general.stationName || 'BUENÍSIMA 87.7 FM';
+  const stationName = config.general.stationName || 'BUENÍSIMA 98.7 FM';
   const defaultSlogan =
     config.appearance.radioPlayer?.slogan ||
     (config.general as any).defaultSlogan ||
@@ -128,7 +128,7 @@ export const RadioAudioProvider: React.FC<{ children: ReactNode }> = ({ children
       }
 
       const isGenericArtist =
-        !artist || artist === defaultSlogan || artist === stationName || artist === 'Buenísima 87.7 FM';
+        !artist || artist === defaultSlogan || artist === stationName || artist === 'Buenísima 98.7 FM';
       if (rawTitle) {
         const resolved = await parseAndResolveStreamMetadata(rawTitle, stationName, defaultSlogan);
         persistMeta({ title: resolved.title, artist: resolved.artist, cover: resolved.cover });
@@ -170,7 +170,7 @@ export const RadioAudioProvider: React.FC<{ children: ReactNode }> = ({ children
           const isGeneric =
             !data?.title ||
             data.title === 'Sintonizando...' ||
-            (data.title === 'BUENÍSIMA 87.7 FM' && !isRealMusicCover(data.cover));
+            (data.title === 'BUENÍSIMA 98.7 FM' && !isRealMusicCover(data.cover));
           if (data && !isGeneric) {
             await applyMetadata(data);
             setIsFetchingMetadata(false);
