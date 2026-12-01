@@ -12,6 +12,7 @@ import {
 } from 'firebase/firestore';
 import { auth, db, hasFirebaseKeys } from '../firebase';
 import {
+  CityDailyStat,
   CountryDailyStat,
   DailyListenerStat,
   SectionDailyStat,
@@ -162,6 +163,87 @@ const TIMEZONE_TO_COUNTRY: Record<string, string> = {
   'Europe/Lisbon': 'PT',
 };
 
+export const COUNTRY_COORDINATES: Record<string, { lat: number; lng: number }> = {
+  VE: { lat: 8.0, lng: -66.0 },
+  US: { lat: 39.8283, lng: -98.5795 },
+  CO: { lat: 4.5709, lng: -74.2973 },
+  ES: { lat: 40.4637, lng: -3.7492 },
+  MX: { lat: 23.6345, lng: -102.5528 },
+  AR: { lat: -38.4161, lng: -63.6167 },
+  CL: { lat: -35.6751, lng: -71.543 },
+  PE: { lat: -9.19, lng: -75.0152 },
+  DO: { lat: 18.7357, lng: -70.1627 },
+  PA: { lat: 8.538, lng: -80.7821 },
+  EC: { lat: -1.8312, lng: -78.1834 },
+  CR: { lat: 9.7489, lng: -83.7534 },
+  GT: { lat: 15.7835, lng: -90.2308 },
+  HN: { lat: 15.2, lng: -86.2419 },
+  SV: { lat: 13.7942, lng: -88.8965 },
+  NI: { lat: 12.8654, lng: -85.2072 },
+  BO: { lat: -16.2902, lng: -63.5887 },
+  PY: { lat: -23.4425, lng: -58.4438 },
+  UY: { lat: -32.5228, lng: -55.7658 },
+  CU: { lat: 21.5218, lng: -77.7812 },
+  PR: { lat: 18.2208, lng: -66.5901 },
+  BR: { lat: -14.235, lng: -51.9253 },
+  CA: { lat: 56.1304, lng: -106.3468 },
+  GB: { lat: 55.3781, lng: -3.436 },
+  FR: { lat: 46.2276, lng: 2.2137 },
+  IT: { lat: 41.8719, lng: 12.5674 },
+  DE: { lat: 51.1657, lng: 10.4515 },
+  PT: { lat: 39.3999, lng: -8.2245 },
+  NL: { lat: 52.1326, lng: 5.2913 },
+  BE: { lat: 50.5039, lng: 4.4699 },
+  CH: { lat: 46.8182, lng: 8.2275 },
+  SE: { lat: 60.1282, lng: 18.6435 },
+  NO: { lat: 60.472, lng: 8.4689 },
+  JP: { lat: 36.2048, lng: 138.2529 },
+  AU: { lat: -25.2744, lng: 133.7751 },
+  NZ: { lat: -40.9006, lng: 174.886 },
+  AW: { lat: 12.5211, lng: -69.9683 },
+  CW: { lat: 12.1696, lng: -68.99 },
+  TT: { lat: 10.6918, lng: -61.2225 },
+  JM: { lat: 18.1096, lng: -77.2975 },
+  IE: { lat: 53.4129, lng: -8.2439 },
+  AT: { lat: 47.5162, lng: 14.5501 },
+  PL: { lat: 51.9194, lng: 19.1451 },
+  RO: { lat: 45.9432, lng: 24.9668 },
+  GR: { lat: 39.0742, lng: 21.8243 },
+  TR: { lat: 38.9637, lng: 35.2433 },
+  IL: { lat: 31.0461, lng: 34.8516 },
+  AE: { lat: 23.4241, lng: 53.8478 },
+  ZA: { lat: -30.5595, lng: 22.9375 },
+  IN: { lat: 20.5937, lng: 78.9629 },
+  PH: { lat: 12.8797, lng: 121.774 },
+};
+
+export const getCountryCoordinates = (
+  code: string,
+  customLat?: number,
+  customLng?: number
+): { lat: number; lng: number } | null => {
+  if (
+    typeof customLat === 'number' &&
+    typeof customLng === 'number' &&
+    Number.isFinite(customLat) &&
+    Number.isFinite(customLng) &&
+    (customLat !== 0 || customLng !== 0)
+  ) {
+    return { lat: customLat, lng: customLng };
+  }
+  const clean = (code || '').trim().toUpperCase();
+  return COUNTRY_COORDINATES[clean] || null;
+};
+
+const sanitizeCityKey = (cityName: string): string =>
+  (cityName || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 48);
+
 export const countryCodeToFlagEmoji = (code: string): string => {
   const clean = (code || '').trim().toUpperCase();
   if (!/^[A-Z]{2}$/.test(clean) || clean === 'UN' || clean === 'XX' || clean === 'ZZ') {
@@ -217,9 +299,13 @@ export const formatDurationHuman = (totalSeconds: number): string => {
 export interface VisitorGeoInfo {
   code: string;
   name: string;
+  city?: string;
+  region?: string;
+  lat?: number;
+  lng?: number;
 }
 
-const GEO_SESSION_KEY = 'buenisima_visitor_geo_v1';
+const GEO_SESSION_KEY = 'buenisima_visitor_geo_v2';
 let geoDetectPromise: Promise<VisitorGeoInfo> | null = null;
 
 export async function detectVisitorCountry(): Promise<VisitorGeoInfo> {
@@ -253,9 +339,16 @@ export async function detectVisitorCountry(): Promise<VisitorGeoInfo> {
         const data = await res.json();
         const code = String(data?.countryCode || '').toUpperCase();
         if (/^[A-Z]{2}$/.test(code) && code !== 'UN' && code !== 'XX') {
+          const lat = Number.isFinite(Number(data?.lat)) ? Number(data.lat) : undefined;
+          const lng = Number.isFinite(Number(data?.lng)) ? Number(data.lng) : undefined;
+          const coords = getCountryCoordinates(code, lat, lng);
           resolved = {
             code,
             name: getCountryDisplayName(code, data?.countryName || ''),
+            city: typeof data?.city === 'string' && data.city.trim() ? data.city.trim() : undefined,
+            region: typeof data?.region === 'string' && data.region.trim() ? data.region.trim() : undefined,
+            lat: coords?.lat,
+            lng: coords?.lng,
           };
         }
       }
@@ -263,8 +356,8 @@ export async function detectVisitorCountry(): Promise<VisitorGeoInfo> {
       // Continue to browser GeoIP fallback
     }
 
-    // 2. Browser GeoIP fallback (works in static Netlify builds and proxies public client IP)
-    if (resolved.code === 'UN') {
+    // 2. Browser GeoIP fallback (works in static Netlify builds or fills missing city/coords)
+    if (resolved.code === 'UN' || !resolved.city) {
       try {
         const ctrl = new AbortController();
         const t = setTimeout(() => ctrl.abort(), 2800);
@@ -277,9 +370,16 @@ export async function detectVisitorCountry(): Promise<VisitorGeoInfo> {
           const data = await res.json();
           const code = String(data?.country_code || '').toUpperCase();
           if (data?.success && /^[A-Z]{2}$/.test(code)) {
+            const lat = Number.isFinite(Number(data?.latitude)) ? Number(data.latitude) : undefined;
+            const lng = Number.isFinite(Number(data?.longitude)) ? Number(data.longitude) : undefined;
+            const coords = getCountryCoordinates(code, lat, lng);
             resolved = {
               code,
               name: getCountryDisplayName(code, data?.country || ''),
+              city: typeof data?.city === 'string' && data.city.trim() ? data.city.trim() : resolved.city,
+              region: typeof data?.region === 'string' && data.region.trim() ? data.region.trim() : resolved.region,
+              lat: coords?.lat,
+              lng: coords?.lng,
             };
           }
         }
@@ -294,16 +394,22 @@ export async function detectVisitorCountry(): Promise<VisitorGeoInfo> {
         const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || '';
         const tzCode = TIMEZONE_TO_COUNTRY[tz];
         if (tzCode) {
+          const coords = getCountryCoordinates(tzCode);
           resolved = {
             code: tzCode,
             name: getCountryDisplayName(tzCode),
+            lat: coords?.lat,
+            lng: coords?.lng,
           };
         } else if (navigator.language && navigator.language.includes('-')) {
           const langRegion = navigator.language.split('-')[1]?.toUpperCase();
           if (langRegion && /^[A-Z]{2}$/.test(langRegion)) {
+            const coords = getCountryCoordinates(langRegion);
             resolved = {
               code: langRegion,
               name: getCountryDisplayName(langRegion),
+              lat: coords?.lat,
+              lng: coords?.lng,
             };
           }
         }
@@ -390,13 +496,41 @@ export async function recordListenerSession(source: 'visit' | 'play' = 'visit'):
     };
 
     if (geo.code) {
-      payload.countries = {
-        [geo.code]: {
-          code: geo.code,
-          name: geo.name,
-          sessions: increment(shouldIncrementCountrySession ? 1 : 0),
-          seconds: increment(0),
+      const countryEntry: Record<string, unknown> = {
+        code: geo.code,
+        name: geo.name,
+        sessions: increment(shouldIncrementCountrySession ? 1 : 0),
+        seconds: increment(0),
+      };
+      const fallbackCoords = getCountryCoordinates(geo.code, geo.lat, geo.lng);
+      if (fallbackCoords) {
+        countryEntry.lat = fallbackCoords.lat;
+        countryEntry.lng = fallbackCoords.lng;
+      }
+      if (
+        geo.city &&
+        typeof geo.lat === 'number' &&
+        typeof geo.lng === 'number' &&
+        Number.isFinite(geo.lat) &&
+        Number.isFinite(geo.lng)
+      ) {
+        const cityKey = sanitizeCityKey(geo.city);
+        if (cityKey) {
+          countryEntry.cities = {
+            [cityKey]: {
+              key: cityKey,
+              name: geo.city.slice(0, 60),
+              ...(geo.region ? { region: geo.region.slice(0, 60) } : {}),
+              lat: geo.lat,
+              lng: geo.lng,
+              sessions: increment(shouldIncrementCountrySession ? 1 : 0),
+              seconds: increment(0),
+            },
+          };
         }
+      }
+      payload.countries = {
+        [geo.code]: countryEntry,
       };
     }
 
@@ -412,7 +546,7 @@ export async function recordListenerSession(source: 'visit' | 'play' = 'visit'):
 }
 
 /**
- * Persists batched connection seconds per section and per country into Firestore `listener_stats/{dateKey}`.
+ * Persists batched connection seconds per section and per country/city into Firestore `listener_stats/{dateKey}`.
  */
 export async function recordEngagementBatch(
   sectionSeconds: Record<string, number>,
@@ -465,13 +599,41 @@ export async function recordEngagementBatch(
   };
 
   if (totalDeltaSeconds > 0 && geo.code) {
+    const countryEntry: Record<string, unknown> = {
+      code: geo.code,
+      name: geo.name,
+      sessions: increment(0),
+      seconds: increment(totalDeltaSeconds),
+    };
+    const fallbackCoords = getCountryCoordinates(geo.code, geo.lat, geo.lng);
+    if (fallbackCoords) {
+      countryEntry.lat = fallbackCoords.lat;
+      countryEntry.lng = fallbackCoords.lng;
+    }
+    if (
+      geo.city &&
+      typeof geo.lat === 'number' &&
+      typeof geo.lng === 'number' &&
+      Number.isFinite(geo.lat) &&
+      Number.isFinite(geo.lng)
+    ) {
+      const cityKey = sanitizeCityKey(geo.city);
+      if (cityKey) {
+        countryEntry.cities = {
+          [cityKey]: {
+            key: cityKey,
+            name: geo.city.slice(0, 60),
+            ...(geo.region ? { region: geo.region.slice(0, 60) } : {}),
+            lat: geo.lat,
+            lng: geo.lng,
+            sessions: increment(0),
+            seconds: increment(totalDeltaSeconds),
+          },
+        };
+      }
+    }
     payload.countries = {
-      [geo.code]: {
-        code: geo.code,
-        name: geo.name,
-        sessions: increment(0),
-        seconds: increment(totalDeltaSeconds),
-      },
+      [geo.code]: countryEntry,
     };
   }
 
@@ -629,6 +791,21 @@ export interface PeriodSessionSummary {
   whatsappMessages: number;
 }
 
+export interface CitySummaryItem {
+  key: string;
+  name: string;
+  region?: string;
+  countryCode: string;
+  countryName: string;
+  flagEmoji: string;
+  flagUrl: string | null;
+  lat: number;
+  lng: number;
+  sessions: number;
+  seconds: number;
+  percentage: number;
+}
+
 export interface CountrySummaryItem {
   code: string;
   name: string;
@@ -637,6 +814,9 @@ export interface CountrySummaryItem {
   sessions: number;
   seconds: number;
   percentage: number;
+  lat: number | null;
+  lng: number | null;
+  cities: CitySummaryItem[];
 }
 
 export interface SectionSummaryItem {
@@ -722,22 +902,58 @@ export function sliceAnalyticsByPeriod(
           ? summary.periods.days15
           : summary.periods.monthly;
 
-  // Aggregate countries
-  const countryAcc = new Map<string, { code: string; name: string; sessions: number; seconds: number }>();
+  // Aggregate countries and city points
+  interface CountryAccEntry {
+    code: string;
+    name: string;
+    sessions: number;
+    seconds: number;
+    lat?: number;
+    lng?: number;
+    cities: Map<string, { key: string; name: string; region?: string; lat: number; lng: number; sessions: number; seconds: number }>;
+  }
+  const countryAcc = new Map<string, CountryAccEntry>();
+
   slice.forEach((day) => {
     if (!day.countries) return;
     Object.entries(day.countries).forEach(([rawCode, entry]) => {
       const code = (entry?.code || rawCode || 'UN').toUpperCase();
-      const prev = countryAcc.get(code) || {
+      const prev: CountryAccEntry = countryAcc.get(code) || {
         code,
         name: getCountryDisplayName(code, entry?.name || ''),
         sessions: 0,
         seconds: 0,
+        cities: new Map(),
       };
       prev.sessions += Number(entry?.sessions || 0);
       prev.seconds += Number(entry?.seconds || 0);
       if (entry?.name && prev.name === code) {
         prev.name = getCountryDisplayName(code, entry.name);
+      }
+      if (typeof entry?.lat === 'number' && typeof entry?.lng === 'number' && !prev.lat) {
+        prev.lat = entry.lat;
+        prev.lng = entry.lng;
+      }
+      if (entry?.cities && typeof entry.cities === 'object') {
+        Object.entries(entry.cities).forEach(([cKey, cVal]) => {
+          if (!cVal || typeof cVal !== 'object') return;
+          const lat = Number(cVal.lat);
+          const lng = Number(cVal.lng);
+          if (!Number.isFinite(lat) || !Number.isFinite(lng) || (lat === 0 && lng === 0)) return;
+          const cityKey = cVal.key || cKey;
+          const existingCity = prev.cities.get(cityKey) || {
+            key: cityKey,
+            name: String(cVal.name || cityKey),
+            region: cVal.region,
+            lat,
+            lng,
+            sessions: 0,
+            seconds: 0,
+          };
+          existingCity.sessions += Number(cVal.sessions || 0);
+          existingCity.seconds += Number(cVal.seconds || 0);
+          prev.cities.set(cityKey, existingCity);
+        });
       }
       countryAcc.set(code, prev);
     });
@@ -753,15 +969,46 @@ export function sliceAnalyticsByPeriod(
     .sort((a, b) => (b.sessions !== a.sessions ? b.sessions - a.sessions : b.seconds - a.seconds))
     .map((c) => {
       const effectiveSessions = c.sessions > 0 ? c.sessions : c.seconds > 0 ? 1 : 0;
+      const flagEmoji = countryCodeToFlagEmoji(c.code);
+      const flagUrl = getCountryFlagUrl(c.code);
+      const cityList: CitySummaryItem[] = Array.from(c.cities.values())
+        .filter((ct) => ct.sessions > 0 || ct.seconds > 0)
+        .sort((a, b) => (b.sessions !== a.sessions ? b.sessions - a.sessions : b.seconds - a.seconds))
+        .map((ct) => {
+          const ctSessions = ct.sessions > 0 ? ct.sessions : 1;
+          return {
+            key: ct.key,
+            name: ct.name,
+            region: ct.region,
+            countryCode: c.code,
+            countryName: c.name,
+            flagEmoji,
+            flagUrl,
+            lat: ct.lat,
+            lng: ct.lng,
+            sessions: ctSessions,
+            seconds: ct.seconds,
+            percentage:
+              totalCountrySessions > 0 ? Math.round((ctSessions / totalCountrySessions) * 100) : 0,
+          };
+        });
+
+      const resolvedCoords =
+        getCountryCoordinates(c.code, c.lat, c.lng) ||
+        (cityList.length > 0 ? { lat: cityList[0].lat, lng: cityList[0].lng } : null);
+
       return {
         code: c.code,
         name: c.name,
-        flagEmoji: countryCodeToFlagEmoji(c.code),
-        flagUrl: getCountryFlagUrl(c.code),
+        flagEmoji,
+        flagUrl,
         sessions: effectiveSessions,
         seconds: c.seconds,
         percentage:
           totalCountrySessions > 0 ? Math.round((effectiveSessions / totalCountrySessions) * 100) : 0,
+        lat: resolvedCoords?.lat ?? null,
+        lng: resolvedCoords?.lng ?? null,
+        cities: cityList,
       };
     });
 
@@ -860,11 +1107,34 @@ export async function fetchListenerAnalytics(windowDays = 30): Promise<ListenerT
           if (d.countries && typeof d.countries === 'object') {
             Object.entries(d.countries).forEach(([code, val]) => {
               if (val && typeof val === 'object') {
+                const citiesObj: Record<string, CityDailyStat> = {};
+                if (val.cities && typeof val.cities === 'object') {
+                  Object.entries(val.cities).forEach(([ck, cv]) => {
+                    if (cv && typeof cv === 'object') {
+                      const lat = Number(cv.lat);
+                      const lng = Number(cv.lng);
+                      if (Number.isFinite(lat) && Number.isFinite(lng)) {
+                        citiesObj[ck] = {
+                          key: String(cv.key || ck),
+                          name: String(cv.name || ck),
+                          region: cv.region ? String(cv.region) : undefined,
+                          lat,
+                          lng,
+                          sessions: Number(cv.sessions || 0),
+                          seconds: Number(cv.seconds || 0),
+                        };
+                      }
+                    }
+                  });
+                }
                 countriesObj[code] = {
                   code: String(val.code || code).toUpperCase(),
                   name: String(val.name || getCountryDisplayName(code)),
                   sessions: Number(val.sessions || 0),
                   seconds: Number(val.seconds || 0),
+                  lat: typeof val.lat === 'number' ? val.lat : undefined,
+                  lng: typeof val.lng === 'number' ? val.lng : undefined,
+                  cities: Object.keys(citiesObj).length > 0 ? citiesObj : undefined,
                 };
               }
             });

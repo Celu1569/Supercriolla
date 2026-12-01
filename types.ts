@@ -542,11 +542,24 @@ export interface SiteConfig {
   social: SocialLinks;
 }
 
+export interface CityDailyStat {
+  key: string;
+  name: string;
+  region?: string;
+  lat: number;
+  lng: number;
+  sessions: number;
+  seconds: number;
+}
+
 export interface CountryDailyStat {
   code: string;
   name: string;
   sessions: number;
   seconds: number;
+  lat?: number;
+  lng?: number;
+  cities?: Record<string, CityDailyStat>;
 }
 
 export interface SectionDailyStat {

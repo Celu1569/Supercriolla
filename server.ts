@@ -113,8 +113,17 @@ async function startServer() {
     res.json({ status: "ok" });
   });
 
-  // Visitor GeoIP country detection for audience analytics
-  const geoIpCache = new Map<string, { countryCode: string; countryName: string; ts: number }>();
+  // Visitor GeoIP country & city detection for audience analytics and map precision
+  interface CachedGeoPayload {
+    countryCode: string;
+    countryName: string;
+    city?: string;
+    region?: string;
+    lat?: number;
+    lng?: number;
+    ts: number;
+  }
+  const geoIpCache = new Map<string, CachedGeoPayload>();
   const regionDisplayEs = typeof Intl !== "undefined" && Intl.DisplayNames
     ? new Intl.DisplayNames(["es"], { type: "region" })
     : null;
@@ -140,10 +149,53 @@ async function startServer() {
         ""
       ).trim().toUpperCase();
 
+      const headerCity = decodeURIComponent(
+        String(
+          req.headers["x-appengine-city"] ||
+          req.headers["cf-ipcity"] ||
+          req.headers["x-vercel-ip-city"] ||
+          req.headers["x-city"] ||
+          ""
+        ).trim()
+      ).replace(/\+/g, " ");
+
+      const headerRegion = decodeURIComponent(
+        String(
+          req.headers["x-appengine-region"] ||
+          req.headers["cf-region"] ||
+          req.headers["x-vercel-ip-country-region"] ||
+          ""
+        ).trim()
+      );
+
+      let headerLat: number | undefined;
+      let headerLng: number | undefined;
+      const appEngineLatLng = String(req.headers["x-appengine-citylatlong"] || "").trim();
+      if (appEngineLatLng.includes(",")) {
+        const [latStr, lngStr] = appEngineLatLng.split(",");
+        const latNum = Number(latStr);
+        const lngNum = Number(lngStr);
+        if (Number.isFinite(latNum) && Number.isFinite(lngNum) && (latNum !== 0 || lngNum !== 0)) {
+          headerLat = latNum;
+          headerLng = lngNum;
+        }
+      } else {
+        const latRaw = Number(req.headers["cf-iplatitude"] || req.headers["x-vercel-ip-latitude"]);
+        const lngRaw = Number(req.headers["cf-iplongitude"] || req.headers["x-vercel-ip-longitude"]);
+        if (Number.isFinite(latRaw) && Number.isFinite(lngRaw) && (latRaw !== 0 || lngRaw !== 0)) {
+          headerLat = latRaw;
+          headerLng = lngRaw;
+        }
+      }
+
       if (/^[A-Z]{2}$/.test(headerCode) && headerCode !== "XX" && headerCode !== "T1" && headerCode !== "ZZ") {
         return res.json({
           countryCode: headerCode,
           countryName: resolveCountryNameEs(headerCode),
+          city: headerCity || undefined,
+          region: headerRegion || undefined,
+          lat: headerLat,
+          lng: headerLng,
           source: "header",
         });
       }
@@ -166,7 +218,15 @@ async function startServer() {
 
       const cached = geoIpCache.get(cleanIp);
       if (cached && Date.now() - cached.ts < 6 * 60 * 60 * 1000) {
-        return res.json({ countryCode: cached.countryCode, countryName: cached.countryName, source: "cache" });
+        return res.json({
+          countryCode: cached.countryCode,
+          countryName: cached.countryName,
+          city: cached.city,
+          region: cached.region,
+          lat: cached.lat,
+          lng: cached.lng,
+          source: "cache",
+        });
       }
 
       const geoRes = await axios.get(`https://ipwho.is/${encodeURIComponent(cleanIp)}`, {
@@ -176,8 +236,12 @@ async function startServer() {
       if (geoRes.data?.success && geoRes.data?.country_code) {
         const code = String(geoRes.data.country_code).toUpperCase();
         const name = resolveCountryNameEs(code, geoRes.data.country);
-        geoIpCache.set(cleanIp, { countryCode: code, countryName: name, ts: Date.now() });
-        return res.json({ countryCode: code, countryName: name, source: "ipwho" });
+        const city = typeof geoRes.data.city === "string" && geoRes.data.city.trim() ? geoRes.data.city.trim() : undefined;
+        const region = typeof geoRes.data.region === "string" && geoRes.data.region.trim() ? geoRes.data.region.trim() : undefined;
+        const lat = Number.isFinite(Number(geoRes.data.latitude)) ? Number(geoRes.data.latitude) : undefined;
+        const lng = Number.isFinite(Number(geoRes.data.longitude)) ? Number(geoRes.data.longitude) : undefined;
+        geoIpCache.set(cleanIp, { countryCode: code, countryName: name, city, region, lat, lng, ts: Date.now() });
+        return res.json({ countryCode: code, countryName: name, city, region, lat, lng, source: "ipwho" });
       }
     } catch {
       // Non-fatal fallback

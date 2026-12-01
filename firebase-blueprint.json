@@ -74,7 +74,7 @@
         },
         "countries": {
           "type": "object",
-          "description": "Per-country session counts and connection duration keyed by ISO country code"
+          "description": "Per-country session counts, connection duration, coordinates, and city breakdown keyed by ISO country code"
         },
         "sections": {
           "type": "object",

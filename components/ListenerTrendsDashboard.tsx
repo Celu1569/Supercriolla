@@ -36,6 +36,7 @@ import {
 } from '../utils/analyticsExport';
 import { useConfig } from '../context/ConfigContext';
 import { WhatsAppDriveSyncCard } from './WhatsAppDriveSyncCard';
+import { ListenersWorldMap } from './ListenersWorldMap';
 
 type ChartMetric =
   | 'totalListeners'
@@ -76,6 +77,7 @@ export const ListenerTrendsDashboard: React.FC = () => {
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
   const [downloadMenuOpen, setDownloadMenuOpen] = useState(false);
   const [downloadNotice, setDownloadNotice] = useState<string | null>(null);
+  const [selectedCountryCode, setSelectedCountryCode] = useState<string | null>(null);
   const [liveTrackInfo, setLiveTrackInfo] = useState<{ title: string; artist: string; listeners?: number } | null>(null);
 
   const loadTrends = useCallback(async () => {
@@ -482,6 +484,14 @@ export const ListenerTrendsDashboard: React.FC = () => {
         </div>
       )}
 
+      {/* Interactive Google Map of Listeners by Country & City */}
+      <ListenersWorldMap
+        countries={activeView?.countries || []}
+        periodLabel={activeView?.period.label || 'Últimos 7 Días'}
+        selectedCountryCode={selectedCountryCode}
+        onSelectCountryCode={setSelectedCountryCode}
+      />
+
       {/* Countries Connected (with Flags) & Section Connection Time */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         {/* Countries Card */}
@@ -493,7 +503,7 @@ export const ListenerTrendsDashboard: React.FC = () => {
                 <span>Países Conectados ({activeView?.period.label || '7 Días'})</span>
               </h3>
               <p className="text-xs text-gray-400 mt-0.5">
-                Ubicación detectada por sesión con bandera y duración total de conexión.
+                Haz clic en un país para enfocarlo en el mapa con sus ciudades y duración de conexión.
               </p>
             </div>
             <span className="px-2.5 py-1 rounded-full text-xs font-bold bg-sky-500/15 text-sky-300 border border-sky-500/30">
@@ -511,49 +521,73 @@ export const ListenerTrendsDashboard: React.FC = () => {
               Aún no hay sesiones con país registrado en este período. A medida que los oyentes se conecten, aparecerán aquí sus banderas y tiempos de conexión.
             </div>
           ) : (
-            <div className="space-y-3 max-h-[340px] overflow-y-auto pr-1">
-              {activeView.countries.map((c) => (
-                <div
-                  key={c.code}
-                  className="bg-gray-950/60 border border-gray-800/90 rounded-2xl p-3.5 hover:border-sky-500/30 transition-colors"
-                >
-                  <div className="flex items-center justify-between gap-3 mb-2">
-                    <div className="flex items-center gap-3 min-w-0">
-                      {c.flagUrl ? (
-                        <img
-                          src={c.flagUrl}
-                          alt={c.name}
-                          className="w-7 h-5 rounded object-cover border border-white/15 flex-shrink-0 shadow-sm"
-                          onError={(e) => {
-                            (e.currentTarget as HTMLImageElement).style.display = 'none';
-                          }}
-                        />
-                      ) : null}
-                      <span className="text-xl leading-none" aria-hidden="true">
-                        {c.flagEmoji}
-                      </span>
-                      <div className="min-w-0">
-                        <div className="text-sm font-bold text-white truncate">{c.name}</div>
-                        <div className="text-[11px] text-gray-400">
-                          Código: <span className="font-mono text-gray-300">{c.code}</span> · Tiempo:{' '}
-                          <strong className="text-sky-300">{formatDurationHuman(c.seconds)}</strong>
+            <div className="space-y-3 max-h-[360px] overflow-y-auto pr-1">
+              {activeView.countries.map((c) => {
+                const isSelected = selectedCountryCode === c.code;
+                return (
+                  <button
+                    key={c.code}
+                    type="button"
+                    onClick={() => setSelectedCountryCode(isSelected ? null : c.code)}
+                    className={`w-full text-left rounded-2xl p-3.5 border transition-all cursor-pointer ${
+                      isSelected
+                        ? 'bg-sky-950/50 border-amber-400/80 ring-1 ring-amber-400/40'
+                        : 'bg-gray-950/60 border-gray-800/90 hover:border-sky-500/40'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-3 mb-2">
+                      <div className="flex items-center gap-3 min-w-0">
+                        {c.flagUrl ? (
+                          <img
+                            src={c.flagUrl}
+                            alt={c.name}
+                            className="w-7 h-5 rounded object-cover border border-white/15 flex-shrink-0 shadow-sm"
+                            onError={(e) => {
+                              (e.currentTarget as HTMLImageElement).style.display = 'none';
+                            }}
+                          />
+                        ) : null}
+                        <span className="text-xl leading-none" aria-hidden="true">
+                          {c.flagEmoji}
+                        </span>
+                        <div className="min-w-0">
+                          <div className="text-sm font-bold text-white truncate">{c.name}</div>
+                          <div className="text-[11px] text-gray-400">
+                            Código: <span className="font-mono text-gray-300">{c.code}</span> · Tiempo:{' '}
+                            <strong className="text-sky-300">{formatDurationHuman(c.seconds)}</strong>
+                          </div>
                         </div>
+                      </div>
+
+                      <div className="text-right flex-shrink-0">
+                        <div className="text-sm font-black text-white">{c.sessions} ses.</div>
+                        <div className="text-[11px] font-bold text-sky-400">{c.percentage}%</div>
                       </div>
                     </div>
 
-                    <div className="text-right flex-shrink-0">
-                      <div className="text-sm font-black text-white">{c.sessions} ses.</div>
-                      <div className="text-[11px] font-bold text-sky-400">{c.percentage}%</div>
+                    {c.cities.length > 0 && (
+                      <div className="flex flex-wrap gap-1.5 mb-2">
+                        {c.cities.slice(0, 4).map((ct) => (
+                          <span
+                            key={ct.key}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-gray-900 border border-gray-800 text-[10px] text-emerald-300 font-semibold"
+                          >
+                            <span>{ct.name}</span>
+                            <span className="text-gray-400">({ct.sessions})</span>
+                          </span>
+                        ))}
+                      </div>
+                    )}
+
+                    <div className="w-full h-1.5 bg-gray-800 rounded-full overflow-hidden">
+                      <div
+                        className="h-full bg-gradient-to-r from-sky-500 to-cyan-400 rounded-full transition-all duration-500"
+                        style={{ width: `${Math.max(4, c.percentage)}%` }}
+                      />
                     </div>
-                  </div>
-                  <div className="w-full h-1.5 bg-gray-800 rounded-full overflow-hidden">
-                    <div
-                      className="h-full bg-gradient-to-r from-sky-500 to-cyan-400 rounded-full transition-all duration-500"
-                      style={{ width: `${Math.max(4, c.percentage)}%` }}
-                    />
-                  </div>
-                </div>
-              ))}
+                  </button>
+                );
+              })}
             </div>
           )}
         </div>
