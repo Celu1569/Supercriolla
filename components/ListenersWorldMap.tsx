@@ -1,27 +1,19 @@
-/// <reference types="google.maps" />
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import {
-  AdvancedMarker,
-  APIProvider,
-  APILoadingStatus,
-  InfoWindow,
-  Map as GoogleMap,
-  useAdvancedMarkerRef,
-  useApiIsLoaded,
-  useApiLoadingStatus,
-  useMap,
-  useMapsLibrary,
-} from '@vis.gl/react-google-maps';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import L from 'leaflet';
+import 'leaflet/dist/leaflet.css';
+import { feature } from 'topojson-client';
+import type { Topology, GeometryCollection } from 'topojson-specification';
+import worldCountriesTopo from 'world-atlas/countries-110m.json';
 import {
   Compass,
   Globe2,
   Layers,
-  Loader2,
   MapPin,
   Maximize2,
-  Moon,
-  Radio,
-  Sun,
+  Minus,
+  Plus,
+  Wifi,
+  WifiOff,
   ZoomIn,
 } from 'lucide-react';
 import {
@@ -30,9 +22,9 @@ import {
   formatDurationHuman,
 } from '../utils/listenerAnalytics';
 
-const GOOGLE_MAPS_API_KEY = (import.meta.env.VITE_GOOGLE_MAPS_API_KEY || '').trim();
-
 export type MapPrecisionMode = 'countries' | 'cities';
+export type MapEngineMode = 'leaflet' | 'svg';
+export type FreeTileStyle = 'dark' | 'voyager' | 'osm' | 'satellite';
 
 interface MapPinItem {
   id: string;
@@ -52,207 +44,104 @@ interface MapPinItem {
   isTop: boolean;
 }
 
-interface ListenerMarkerProps {
-  pin: MapPinItem;
-  isSelected: boolean;
-  maxSessions: number;
-  onSelect: (pin: MapPinItem) => void;
-  onCloseInfo: () => void;
-  onZoomToPin: (pin: MapPinItem) => void;
-}
-
-const ListenerMarkerWithInfo: React.FC<ListenerMarkerProps> = ({
-  pin,
-  isSelected,
-  maxSessions,
-  onSelect,
-  onCloseInfo,
-  onZoomToPin,
-}) => {
-  const [markerRef, marker] = useAdvancedMarkerRef();
-
-  const ratio = maxSessions > 0 ? pin.sessions / maxSessions : 0.3;
-  const scaleFactor = pin.isTop ? 1.08 : 0.92 + ratio * 0.16;
-
-  return (
-    <>
-      <AdvancedMarker
-        ref={markerRef}
-        position={{ lat: pin.lat, lng: pin.lng }}
-        zIndex={isSelected ? 1000 : pin.isTop ? 500 : Math.round(pin.sessions)}
-        title={`${pin.title}: ${pin.sessions} sesiones`}
-        onClick={() => onSelect(pin)}
-      >
-        <div
-          style={{ transform: `scale(${scaleFactor.toFixed(2)})` }}
-          className={`group relative flex items-center gap-1.5 px-2.5 py-1.5 rounded-full border shadow-xl transition-all cursor-pointer select-none ${
-            isSelected
-              ? 'bg-amber-400 text-slate-950 border-white ring-4 ring-amber-400/40'
-              : pin.kind === 'city'
-                ? 'bg-slate-900/95 text-white border-emerald-400/80 hover:border-white hover:bg-slate-800'
-                : 'bg-slate-950/95 text-white border-sky-400/80 hover:border-amber-400 hover:bg-slate-900'
-          }`}
-        >
-          {pin.isTop && !isSelected && (
-            <span className="absolute -inset-1 rounded-full border border-amber-400/60 animate-ping pointer-events-none" />
-          )}
-          {pin.flagUrl ? (
-            <img
-              src={pin.flagUrl}
-              alt={pin.countryName}
-              className="w-5 h-3.5 rounded-[3px] object-cover border border-white/25 flex-shrink-0"
-              onError={(e) => {
-                (e.currentTarget as HTMLImageElement).style.display = 'none';
-              }}
-            />
-          ) : (
-            <span className="text-sm leading-none">{pin.flagEmoji}</span>
-          )}
-          <span className="text-[11px] font-black tracking-tight whitespace-nowrap max-w-[110px] truncate">
-            {pin.kind === 'city' ? pin.title : pin.countryCode}
-          </span>
-          <span
-            className={`px-1.5 py-0.5 rounded-full text-[10px] font-black leading-none ${
-              isSelected
-                ? 'bg-slate-950 text-amber-300'
-                : pin.kind === 'city'
-                  ? 'bg-emerald-500/25 text-emerald-300'
-                  : 'bg-sky-500/25 text-sky-300'
-            }`}
-          >
-            {pin.sessions}
-          </span>
-        </div>
-      </AdvancedMarker>
-
-      {isSelected && marker && (
-        <InfoWindow anchor={marker} maxWidth={290} onCloseClick={onCloseInfo}>
-          <div className="p-1 text-slate-900 min-w-[220px]">
-            <div className="flex items-center gap-2 border-b border-slate-200 pb-2 mb-2">
-              {pin.flagUrl ? (
-                <img
-                  src={pin.flagUrl}
-                  alt={pin.countryName}
-                  className="w-7 h-5 rounded object-cover border border-slate-300 flex-shrink-0"
-                />
-              ) : (
-                <span className="text-xl">{pin.flagEmoji}</span>
-              )}
-              <div className="min-w-0">
-                <div className="text-sm font-black text-slate-900 leading-tight truncate">
-                  {pin.title}
-                </div>
-                <div className="text-[11px] font-medium text-slate-500 truncate">
-                  {pin.subtitle}
-                </div>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-2 gap-2 text-xs mb-2.5">
-              <div className="bg-slate-100 rounded-lg px-2.5 py-1.5">
-                <div className="text-[10px] uppercase font-bold text-slate-500">Sesiones</div>
-                <div className="text-sm font-black text-slate-900">
-                  {pin.sessions}{' '}
-                  <span className="text-[11px] font-bold text-sky-600">({pin.percentage}%)</span>
-                </div>
-              </div>
-              <div className="bg-slate-100 rounded-lg px-2.5 py-1.5">
-                <div className="text-[10px] uppercase font-bold text-slate-500">Tiempo Total</div>
-                <div className="text-sm font-black text-slate-900">
-                  {formatDurationHuman(pin.seconds)}
-                </div>
-              </div>
-            </div>
-
-            {pin.citiesBreakdown.length > 0 && (
-              <div className="border-t border-slate-200 pt-2 mb-2">
-                <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-1">
-                  Ciudades registradas
-                </div>
-                <div className="space-y-1 max-h-24 overflow-y-auto">
-                  {pin.citiesBreakdown.slice(0, 5).map((ct) => (
-                    <div
-                      key={ct.key}
-                      className="flex items-center justify-between text-[11px] text-slate-700"
-                    >
-                      <span className="truncate font-semibold">{ct.name}</span>
-                      <span className="text-slate-500 font-bold ml-2 whitespace-nowrap">
-                        {ct.sessions} ses. · {formatDurationHuman(ct.seconds)}
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            <button
-              type="button"
-              onClick={() => onZoomToPin(pin)}
-              className="w-full flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold transition-colors cursor-pointer"
-            >
-              <ZoomIn size={13} />
-              <span>Acercar esta zona</span>
-            </button>
-          </div>
-        </InfoWindow>
-      )}
-    </>
-  );
+const TILE_PROVIDERS: Record<
+  FreeTileStyle,
+  { label: string; url: string; attribution: string; maxZoom: number }
+> = {
+  dark: {
+    label: 'Oscuro',
+    url: 'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png',
+    attribution: '&copy; OpenStreetMap &copy; CARTO',
+    maxZoom: 18,
+  },
+  voyager: {
+    label: 'Claro',
+    url: 'https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png',
+    attribution: '&copy; OpenStreetMap &copy; CARTO',
+    maxZoom: 18,
+  },
+  osm: {
+    label: 'Calles',
+    url: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+    attribution: '&copy; OpenStreetMap contributors',
+    maxZoom: 18,
+  },
+  satellite: {
+    label: 'Satélite',
+    url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+    attribution: '&copy; Esri',
+    maxZoom: 17,
+  },
 };
 
-interface MapViewportControllerProps {
-  pins: MapPinItem[];
-  focusedCountryCode: string | null;
-  fitNonce: number;
-  zoomTarget: { lat: number; lng: number; zoom: number; nonce: number } | null;
-}
+const SVG_W = 1000;
+const SVG_H = 500;
+const LAT_MAX = 82;
+const LAT_MIN = -58;
 
-const MapViewportController: React.FC<MapViewportControllerProps> = ({
-  pins,
-  focusedCountryCode,
-  fitNonce,
-  zoomTarget,
-}) => {
-  const map = useMap();
-  const coreLib = useMapsLibrary('core');
-
-  const fitAllPins = useCallback(() => {
-    if (!map || pins.length === 0 || !coreLib?.LatLngBounds) {
-      return;
-    }
-    if (pins.length === 1) {
-      map.panTo({ lat: pins[0].lat, lng: pins[0].lng });
-      map.setZoom(pins[0].kind === 'city' ? 8 : 5);
-      return;
-    }
-    const bounds = new coreLib.LatLngBounds();
-    pins.forEach((p) => bounds.extend({ lat: p.lat, lng: p.lng }));
-    map.fitBounds(bounds, { top: 56, right: 48, bottom: 48, left: 48 });
-  }, [map, pins, coreLib]);
-
-  useEffect(() => {
-    if (fitNonce > 0) {
-      fitAllPins();
-    }
-  }, [fitNonce, fitAllPins]);
-
-  useEffect(() => {
-    if (!map || !zoomTarget) return;
-    map.panTo({ lat: zoomTarget.lat, lng: zoomTarget.lng });
-    map.setZoom(zoomTarget.zoom);
-  }, [map, zoomTarget]);
-
-  useEffect(() => {
-    if (!map || !focusedCountryCode) return;
-    const match = pins.find((p) => p.countryCode === focusedCountryCode);
-    if (match) {
-      map.panTo({ lat: match.lat, lng: match.lng });
-      map.setZoom(match.kind === 'city' ? 8 : 5);
-    }
-  }, [map, focusedCountryCode, pins]);
-
-  return null;
+const projectLatLngToSvg = (lat: number, lng: number): { x: number; y: number } => {
+  const clampedLat = Math.max(LAT_MIN, Math.min(LAT_MAX, lat));
+  const clampedLng = Math.max(-180, Math.min(180, lng));
+  const x = ((clampedLng + 180) / 360) * SVG_W;
+  const y = ((LAT_MAX - clampedLat) / (LAT_MAX - LAT_MIN)) * SVG_H;
+  return { x, y };
 };
+
+const ringToSvgPath = (ring: number[][]): string => {
+  if (!ring || ring.length < 2) return '';
+  let d = '';
+  let prevLng: number | null = null;
+  for (let i = 0; i < ring.length; i++) {
+    const [lng, lat] = ring[i];
+    const { x, y } = projectLatLngToSvg(lat, lng);
+    const crossedAntimeridian = prevLng !== null && Math.abs(lng - prevLng) > 180;
+    d += `${i === 0 || crossedAntimeridian ? 'M' : 'L'}${x.toFixed(1)},${y.toFixed(1)}`;
+    prevLng = lng;
+  }
+  return `${d}Z`;
+};
+
+const buildWorldSvgPaths = (): string[] => {
+  try {
+    const topo = worldCountriesTopo as unknown as Topology<{
+      countries: GeometryCollection;
+    }>;
+    const geojson = feature(topo, topo.objects.countries);
+    const paths: string[] = [];
+    for (const feat of geojson.features) {
+      const geom = feat.geometry;
+      if (!geom) continue;
+      let d = '';
+      if (geom.type === 'Polygon') {
+        for (const ring of geom.coordinates) {
+          d += ringToSvgPath(ring);
+        }
+      } else if (geom.type === 'MultiPolygon') {
+        for (const poly of geom.coordinates) {
+          for (const ring of poly) {
+            d += ringToSvgPath(ring);
+          }
+        }
+      }
+      if (d) paths.push(d);
+    }
+    return paths;
+  } catch {
+    return [];
+  }
+};
+
+const WORLD_SVG_PATHS = buildWorldSvgPaths();
+
+const escapeHtml = (str: string): string =>
+  String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+
+const MAP_ENGINE_STORAGE_KEY = 'buenisima_map_engine_v1';
 
 interface ListenersWorldMapProps {
   countries: CountrySummaryItem[];
@@ -261,26 +150,58 @@ interface ListenersWorldMapProps {
   onSelectCountryCode: (code: string | null) => void;
 }
 
-const ListenersMapCanvas: React.FC<ListenersWorldMapProps> = ({
+export const ListenersWorldMap: React.FC<ListenersWorldMapProps> = ({
   countries,
   periodLabel,
   selectedCountryCode,
   onSelectCountryCode,
 }) => {
-  const isLoaded = useApiIsLoaded();
-  const loadingStatus = useApiLoadingStatus();
-
+  const [engine, setEngine] = useState<MapEngineMode>(() => {
+    try {
+      const saved = localStorage.getItem(MAP_ENGINE_STORAGE_KEY);
+      if (saved === 'svg' || saved === 'leaflet') return saved;
+    } catch {
+      // Ignore storage error
+    }
+    return 'leaflet';
+  });
   const [precisionMode, setPrecisionMode] = useState<MapPrecisionMode>('countries');
-  const [mapTypeId, setMapTypeId] = useState<'roadmap' | 'hybrid' | 'terrain'>('roadmap');
-  const [colorScheme, setColorScheme] = useState<'DARK' | 'LIGHT'>('DARK');
+  const [tileStyle, setTileStyle] = useState<FreeTileStyle>('dark');
   const [selectedPinId, setSelectedPinId] = useState<string | null>(null);
-  const [fitNonce, setFitNonce] = useState(0);
-  const [zoomTarget, setZoomTarget] = useState<{
-    lat: number;
-    lng: number;
-    zoom: number;
-    nonce: number;
-  } | null>(null);
+  const [tileErrorCount, setTileErrorCount] = useState(0);
+
+  // SVG Offline Pan & Zoom state
+  const [svgView, setSvgView] = useState<{ cx: number; cy: number; zoom: number }>({
+    cx: SVG_W / 2,
+    cy: SVG_H / 2,
+    zoom: 1,
+  });
+  const [hoveredSvgPinId, setHoveredSvgPinId] = useState<string | null>(null);
+  const svgDragRef = useRef<{ active: boolean; startX: number; startY: number; startCx: number; startCy: number }>({
+    active: false,
+    startX: 0,
+    startY: 0,
+    startCx: SVG_W / 2,
+    startCy: SVG_H / 2,
+  });
+
+  // Leaflet refs
+  const mapContainerRef = useRef<HTMLDivElement | null>(null);
+  const leafletMapRef = useRef<L.Map | null>(null);
+  const tileLayerRef = useRef<L.TileLayer | null>(null);
+  const markersLayerRef = useRef<L.LayerGroup | null>(null);
+  const markersByIdRef = useRef<Record<string, L.Marker>>({});
+  const lastFittedSignatureRef = useRef<string>('');
+
+  const handleEngineChange = (next: MapEngineMode) => {
+    setEngine(next);
+    setTileErrorCount(0);
+    try {
+      localStorage.setItem(MAP_ENGINE_STORAGE_KEY, next);
+    } catch {
+      // Ignore
+    }
+  };
 
   const cityPointsCount = useMemo(
     () => countries.reduce((sum, c) => sum + (c.cities?.length || 0), 0),
@@ -366,57 +287,373 @@ const ListenersMapCanvas: React.FC<ListenersWorldMapProps> = ({
     [pins]
   );
 
-  // Sync external country click into active InfoWindow pin
+  const selectedPin = useMemo(
+    () => pins.find((p) => p.id === selectedPinId) || null,
+    [pins, selectedPinId]
+  );
+
+  const fitAllPins = useCallback(() => {
+    if (engine === 'svg') {
+      if (pins.length === 0) {
+        setSvgView({ cx: SVG_W / 2, cy: SVG_H / 2, zoom: 1 });
+        return;
+      }
+      if (pins.length === 1) {
+        const pt = projectLatLngToSvg(pins[0].lat, pins[0].lng);
+        setSvgView({ cx: pt.x, cy: pt.y, zoom: pins[0].kind === 'city' ? 3.5 : 2.3 });
+        return;
+      }
+      const pts = pins.map((p) => projectLatLngToSvg(p.lat, p.lng));
+      const minX = Math.min(...pts.map((p) => p.x));
+      const maxX = Math.max(...pts.map((p) => p.x));
+      const minY = Math.min(...pts.map((p) => p.y));
+      const maxY = Math.max(...pts.map((p) => p.y));
+      const spanX = Math.max(120, (maxX - minX) * 1.45);
+      const spanY = Math.max(80, (maxY - minY) * 1.45);
+      const zoom = Math.max(1, Math.min(5, Math.min(SVG_W / spanX, SVG_H / spanY)));
+      setSvgView({
+        cx: (minX + maxX) / 2,
+        cy: (minY + maxY) / 2,
+        zoom,
+      });
+      return;
+    }
+
+    const map = leafletMapRef.current;
+    if (!map || pins.length === 0) return;
+    if (pins.length === 1) {
+      map.setView([pins[0].lat, pins[0].lng], pins[0].kind === 'city' ? 8 : 5, { animate: true });
+      return;
+    }
+    const bounds = L.latLngBounds(pins.map((p) => [p.lat, p.lng] as [number, number]));
+    map.fitBounds(bounds, { padding: [48, 48], maxZoom: 8, animate: true });
+  }, [engine, pins]);
+
+  const zoomToPin = useCallback(
+    (pin: MapPinItem) => {
+      setSelectedPinId(pin.id);
+      onSelectCountryCode(pin.countryCode);
+      if (engine === 'svg') {
+        const pt = projectLatLngToSvg(pin.lat, pin.lng);
+        setSvgView({
+          cx: pt.x,
+          cy: pt.y,
+          zoom: pin.kind === 'city' ? 4.5 : 3.0,
+        });
+        return;
+      }
+      const map = leafletMapRef.current;
+      if (map) {
+        map.setView([pin.lat, pin.lng], pin.kind === 'city' ? 10 : 5, { animate: true });
+        markersByIdRef.current[pin.id]?.openPopup();
+      }
+    },
+    [engine, onSelectCountryCode]
+  );
+
+  // Initialize / tear down Leaflet instance when engine === 'leaflet'
+  useEffect(() => {
+    if (engine !== 'leaflet') {
+      if (leafletMapRef.current) {
+        leafletMapRef.current.remove();
+        leafletMapRef.current = null;
+        tileLayerRef.current = null;
+        markersLayerRef.current = null;
+        markersByIdRef.current = {};
+      }
+      return;
+    }
+
+    const container = mapContainerRef.current;
+    if (!container || leafletMapRef.current) return;
+
+    const map = L.map(container, {
+      center: [14.5, -68.0],
+      zoom: 3,
+      minZoom: 2,
+      maxZoom: 18,
+      worldCopyJump: true,
+      zoomControl: true,
+    });
+
+    const markersLayer = L.layerGroup().addTo(map);
+    leafletMapRef.current = map;
+    markersLayerRef.current = markersLayer;
+    lastFittedSignatureRef.current = '';
+
+    setTimeout(() => {
+      map.invalidateSize();
+    }, 80);
+
+    return () => {
+      map.remove();
+      leafletMapRef.current = null;
+      tileLayerRef.current = null;
+      markersLayerRef.current = null;
+      markersByIdRef.current = {};
+    };
+  }, [engine]);
+
+  // Update Leaflet tile layer when tileStyle or engine changes
+  useEffect(() => {
+    if (engine !== 'leaflet') return;
+    const map = leafletMapRef.current;
+    if (!map) return;
+
+    if (tileLayerRef.current) {
+      map.removeLayer(tileLayerRef.current);
+      tileLayerRef.current = null;
+    }
+
+    const provider = TILE_PROVIDERS[tileStyle];
+    setTileErrorCount(0);
+    const layer = L.tileLayer(provider.url, {
+      attribution: provider.attribution,
+      maxZoom: provider.maxZoom,
+    });
+    layer.on('tileerror', () => {
+      setTileErrorCount((c) => c + 1);
+    });
+    layer.addTo(map);
+    tileLayerRef.current = layer;
+  }, [engine, tileStyle]);
+
+  // Render / update Leaflet markers whenever pins or selection change
+  useEffect(() => {
+    if (engine !== 'leaflet') return;
+    const map = leafletMapRef.current;
+    const group = markersLayerRef.current;
+    if (!map || !group) return;
+
+    group.clearLayers();
+    markersByIdRef.current = {};
+
+    pins.forEach((pin) => {
+      const isSelected = selectedPinId === pin.id;
+      const ratio = maxSessions > 0 ? pin.sessions / maxSessions : 0.3;
+      const scale = pin.isTop ? 1.06 : 0.92 + ratio * 0.14;
+
+      const bg = isSelected
+        ? '#fbbf24'
+        : pin.kind === 'city'
+          ? 'rgba(15, 23, 42, 0.95)'
+          : 'rgba(2, 6, 23, 0.95)';
+      const fg = isSelected ? '#020617' : '#ffffff';
+      const border = isSelected
+        ? '#ffffff'
+        : pin.kind === 'city'
+          ? 'rgba(52, 211, 153, 0.85)'
+          : 'rgba(56, 189, 248, 0.85)';
+      const badgeBg = isSelected
+        ? '#020617'
+        : pin.kind === 'city'
+          ? 'rgba(16, 185, 129, 0.25)'
+          : 'rgba(56, 189, 248, 0.25)';
+      const badgeFg = isSelected
+        ? '#fcd34d'
+        : pin.kind === 'city'
+          ? '#6ee7b7'
+          : '#7dd3fc';
+
+      const flagHtml = pin.flagUrl
+        ? `<img src="${escapeHtml(pin.flagUrl)}" alt="${escapeHtml(pin.countryName)}" style="width:18px;height:13px;border-radius:3px;object-fit:cover;border:1px solid rgba(255,255,255,0.25);flex-shrink:0;" onerror="this.style.display='none'" />`
+        : `<span style="font-size:14px;line-height:1;">${escapeHtml(pin.flagEmoji)}</span>`;
+
+      const labelText = escapeHtml(pin.kind === 'city' ? pin.title : pin.countryCode);
+
+      const html = `
+        <div style="transform:translate(-50%,-50%) scale(${scale.toFixed(2)});display:inline-flex;align-items:center;gap:6px;padding:5px 10px;border-radius:9999px;background:${bg};color:${fg};border:1.5px solid ${border};box-shadow:0 8px 20px rgba(0,0,0,0.45);font-family:system-ui,sans-serif;white-space:nowrap;cursor:pointer;">
+          ${flagHtml}
+          <span style="font-size:11px;font-weight:800;max-width:110px;overflow:hidden;text-overflow:ellipsis;">${labelText}</span>
+          <span style="padding:2px 6px;border-radius:9999px;background:${badgeBg};color:${badgeFg};font-size:10px;font-weight:900;line-height:1;">${pin.sessions}</span>
+        </div>
+      `;
+
+      const icon = L.divIcon({
+        className: 'buenisima-leaflet-pin',
+        html,
+        iconSize: [0, 0],
+        iconAnchor: [0, 0],
+      });
+
+      const marker = L.marker([pin.lat, pin.lng], {
+        icon,
+        zIndexOffset: isSelected ? 1000 : pin.isTop ? 500 : Math.round(pin.sessions),
+      });
+
+      const citiesHtml =
+        pin.citiesBreakdown.length > 0
+          ? `
+            <div style="border-top:1px solid #e2e8f0;padding-top:6px;margin-top:6px;">
+              <div style="font-size:10px;font-weight:800;text-transform:uppercase;color:#64748b;margin-bottom:4px;">Ciudades registradas</div>
+              ${pin.citiesBreakdown
+                .slice(0, 5)
+                .map(
+                  (ct) => `
+                  <div style="display:flex;justify-content:space-between;font-size:11px;color:#334155;margin-bottom:2px;">
+                    <span style="font-weight:700;">${escapeHtml(ct.name)}</span>
+                    <span style="color:#64748b;font-weight:700;">${ct.sessions} ses. · ${escapeHtml(formatDurationHuman(ct.seconds))}</span>
+                  </div>`
+                )
+                .join('')}
+            </div>
+          `
+          : '';
+
+      const popupHtml = `
+        <div style="min-width:210px;font-family:system-ui,sans-serif;color:#0f172a;">
+          <div style="display:flex;align-items:center;gap:8px;border-bottom:1px solid #e2e8f0;padding-bottom:6px;margin-bottom:8px;">
+            ${
+              pin.flagUrl
+                ? `<img src="${escapeHtml(pin.flagUrl)}" alt="" style="width:26px;height:18px;border-radius:3px;object-fit:cover;border:1px solid #cbd5e1;" />`
+                : `<span style="font-size:20px;">${escapeHtml(pin.flagEmoji)}</span>`
+            }
+            <div>
+              <div style="font-size:13px;font-weight:900;line-height:1.2;">${escapeHtml(pin.title)}</div>
+              <div style="font-size:11px;color:#64748b;">${escapeHtml(pin.subtitle)}</div>
+            </div>
+          </div>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;font-size:12px;">
+            <div style="background:#f1f5f9;border-radius:8px;padding:6px 8px;">
+              <div style="font-size:9px;text-transform:uppercase;font-weight:800;color:#64748b;">Sesiones</div>
+              <div style="font-weight:900;">${pin.sessions} <span style="color:#0284c7;font-size:11px;">(${pin.percentage}%)</span></div>
+            </div>
+            <div style="background:#f1f5f9;border-radius:8px;padding:6px 8px;">
+              <div style="font-size:9px;text-transform:uppercase;font-weight:800;color:#64748b;">Tiempo Total</div>
+              <div style="font-weight:900;">${escapeHtml(formatDurationHuman(pin.seconds))}</div>
+            </div>
+          </div>
+          ${citiesHtml}
+        </div>
+      `;
+
+      marker.bindPopup(popupHtml, { maxWidth: 280 });
+      marker.on('click', () => {
+        setSelectedPinId(pin.id);
+        onSelectCountryCode(pin.countryCode);
+      });
+
+      marker.addTo(group);
+      markersByIdRef.current[pin.id] = marker;
+
+      if (isSelected) {
+        marker.openPopup();
+      }
+    });
+
+    const sig = pins.map((p) => p.id).join('|');
+    if (pins.length > 0 && sig !== lastFittedSignatureRef.current) {
+      lastFittedSignatureRef.current = sig;
+      if (pins.length === 1) {
+        map.setView([pins[0].lat, pins[0].lng], pins[0].kind === 'city' ? 8 : 5);
+      } else {
+        const bounds = L.latLngBounds(pins.map((p) => [p.lat, p.lng] as [number, number]));
+        map.fitBounds(bounds, { padding: [48, 48], maxZoom: 7 });
+      }
+    }
+  }, [engine, pins, maxSessions, selectedPinId, onSelectCountryCode]);
+
+  // Sync external country selection into active pin + camera focus
   useEffect(() => {
     if (!selectedCountryCode) return;
     const match = pins.find((p) => p.countryCode === selectedCountryCode);
     if (match) {
-      setSelectedPinId(match.id);
+      zoomToPin(match);
     }
-  }, [selectedCountryCode, pins]);
+  }, [selectedCountryCode, pins, zoomToPin]);
 
-  // Trigger fit bounds when pins appear for the first time
-  useEffect(() => {
-    if (isLoaded && pins.length > 0 && fitNonce === 0) {
-      setFitNonce(1);
-    }
-  }, [isLoaded, pins.length, fitNonce]);
+  // SVG ViewBox computation for zoom & pan
+  const svgViewBox = useMemo(() => {
+    const vw = SVG_W / svgView.zoom;
+    const vh = SVG_H / svgView.zoom;
+    const minX = Math.max(0, Math.min(SVG_W - vw, svgView.cx - vw / 2));
+    const minY = Math.max(0, Math.min(SVG_H - vh, svgView.cy - vh / 2));
+    return `${minX.toFixed(1)} ${minY.toFixed(1)} ${vw.toFixed(1)} ${vh.toFixed(1)}`;
+  }, [svgView]);
 
-  const handleSelectPin = useCallback(
-    (pin: MapPinItem) => {
-      setSelectedPinId(pin.id);
-      onSelectCountryCode(pin.countryCode);
-    },
-    [onSelectCountryCode]
+  const handleSvgPointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
+    if ((e.target as HTMLElement).closest('[data-svg-pin="true"]')) return;
+    svgDragRef.current = {
+      active: true,
+      startX: e.clientX,
+      startY: e.clientY,
+      startCx: svgView.cx,
+      startCy: svgView.cy,
+    };
+  };
+
+  const handleSvgPointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
+    if (!svgDragRef.current.active) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    const dxPx = e.clientX - svgDragRef.current.startX;
+    const dyPx = e.clientY - svgDragRef.current.startY;
+    const scaleX = (SVG_W / svgView.zoom) / rect.width;
+    const scaleY = (SVG_H / svgView.zoom) / rect.height;
+    setSvgView((prev) => ({
+      ...prev,
+      cx: Math.max(0, Math.min(SVG_W, svgDragRef.current.startCx - dxPx * scaleX)),
+      cy: Math.max(0, Math.min(SVG_H, svgDragRef.current.startCy - dyPx * scaleY)),
+    }));
+  };
+
+  const handleSvgPointerUp = () => {
+    svgDragRef.current.active = false;
+  };
+
+  const hoveredSvgPin = useMemo(
+    () => pins.find((p) => p.id === hoveredSvgPinId) || null,
+    [pins, hoveredSvgPinId]
   );
-
-  const handleZoomToPin = useCallback((pin: MapPinItem) => {
-    setZoomTarget({
-      lat: pin.lat,
-      lng: pin.lng,
-      zoom: pin.kind === 'city' ? 10 : 6,
-      nonce: Date.now(),
-    });
-  }, []);
-
-  const isFailed =
-    loadingStatus === APILoadingStatus.FAILED || loadingStatus === APILoadingStatus.AUTH_FAILURE;
 
   return (
     <div className="bg-gray-900/90 border border-gray-800 rounded-3xl p-5 sm:p-6 shadow-2xl space-y-4">
       {/* Map Header & Controls */}
       <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-4 border-b border-gray-800 pb-4">
         <div>
-          <h3 className="text-base sm:text-lg font-black text-white flex items-center gap-2">
-            <MapPin size={19} className="text-amber-400" />
-            <span>Mapa Geográfico de Oyentes — {periodLabel}</span>
-          </h3>
+          <div className="flex items-center gap-2 flex-wrap">
+            <h3 className="text-base sm:text-lg font-black text-white flex items-center gap-2">
+              <MapPin size={19} className="text-amber-400" />
+              <span>Mapa Geográfico de Oyentes — {periodLabel}</span>
+            </h3>
+            <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+              100% Gratuito · Sin Límite de Cuota
+            </span>
+          </div>
           <p className="text-xs text-gray-400 mt-0.5">
-            Visualiza con precisión los países y ciudades desde donde sintonizan la emisora. Haz clic en cualquier marcador para ver detalles o acercar la zona.
+            Cambia entre el mapa OpenStreetMap gratuito o el modo SVG ultra-ligero sin consumo de red para conexiones lentas.
           </p>
         </div>
 
         <div className="flex items-center gap-2 flex-wrap">
+          {/* Engine Mode Toggle: OpenStreetMap Gratis vs SVG Offline Bajo Consumo */}
+          <div className="inline-flex bg-gray-950 p-1 rounded-xl border border-gray-800">
+            <button
+              type="button"
+              onClick={() => handleEngineChange('leaflet')}
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
+                engine === 'leaflet'
+                  ? 'bg-amber-500 text-slate-950 shadow'
+                  : 'text-gray-400 hover:text-white'
+              }`}
+            >
+              <Wifi size={13} />
+              <span>OpenStreetMap Gratis</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => handleEngineChange('svg')}
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
+                engine === 'svg'
+                  ? 'bg-emerald-500 text-slate-950 shadow'
+                  : 'text-gray-400 hover:text-white'
+              }`}
+            >
+              <WifiOff size={13} />
+              <span>Bajo Consumo (SVG)</span>
+            </button>
+          </div>
+
           {/* Precision Mode: Countries vs Cities */}
           <div className="inline-flex bg-gray-950 p-1 rounded-xl border border-gray-800">
             <button
@@ -436,65 +673,41 @@ const ListenersMapCanvas: React.FC<ListenersWorldMapProps> = ({
               onClick={() => setPrecisionMode('cities')}
               className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
                 precisionMode === 'cities'
-                  ? 'bg-emerald-500 text-slate-950 shadow'
+                  ? 'bg-violet-500 text-white shadow'
                   : 'text-gray-400 hover:text-white'
               }`}
             >
               <Compass size={13} />
-              <span>Precisión Ciudades ({cityPointsCount})</span>
+              <span>Ciudades ({cityPointsCount})</span>
             </button>
           </div>
 
-          {/* Map Type Toggle */}
-          <div className="inline-flex bg-gray-950 p-1 rounded-xl border border-gray-800">
-            <button
-              type="button"
-              onClick={() => setMapTypeId('roadmap')}
-              className={`px-2.5 py-1.5 rounded-lg text-xs font-bold transition-all ${
-                mapTypeId === 'roadmap' ? 'bg-gray-800 text-white' : 'text-gray-400 hover:text-white'
-              }`}
-            >
-              Mapa
-            </button>
-            <button
-              type="button"
-              onClick={() => setMapTypeId('hybrid')}
-              className={`px-2.5 py-1.5 rounded-lg text-xs font-bold transition-all ${
-                mapTypeId === 'hybrid' ? 'bg-gray-800 text-white' : 'text-gray-400 hover:text-white'
-              }`}
-            >
-              Satélite
-            </button>
-            <button
-              type="button"
-              onClick={() => setMapTypeId('terrain')}
-              className={`px-2.5 py-1.5 rounded-lg text-xs font-bold transition-all ${
-                mapTypeId === 'terrain' ? 'bg-gray-800 text-white' : 'text-gray-400 hover:text-white'
-              }`}
-            >
-              Relieve
-            </button>
-          </div>
-
-          {/* Color Scheme Toggle */}
-          <button
-            type="button"
-            onClick={() => setColorScheme((prev) => (prev === 'DARK' ? 'LIGHT' : 'DARK'))}
-            title={colorScheme === 'DARK' ? 'Cambiar a mapa claro' : 'Cambiar a mapa oscuro'}
-            className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-gray-950 hover:bg-gray-800 border border-gray-800 text-xs font-bold text-gray-300 transition-colors"
-          >
-            {colorScheme === 'DARK' ? <Sun size={14} className="text-amber-400" /> : <Moon size={14} className="text-sky-400" />}
-            <span>{colorScheme === 'DARK' ? 'Claro' : 'Oscuro'}</span>
-          </button>
+          {/* Tile Style Selector (shown in Leaflet mode) */}
+          {engine === 'leaflet' && (
+            <div className="inline-flex bg-gray-950 p-1 rounded-xl border border-gray-800">
+              {(Object.keys(TILE_PROVIDERS) as FreeTileStyle[]).map((styleKey) => (
+                <button
+                  key={styleKey}
+                  type="button"
+                  onClick={() => setTileStyle(styleKey)}
+                  className={`px-2.5 py-1.5 rounded-lg text-xs font-bold transition-all ${
+                    tileStyle === styleKey ? 'bg-gray-800 text-white' : 'text-gray-400 hover:text-white'
+                  }`}
+                >
+                  {TILE_PROVIDERS[styleKey].label}
+                </button>
+              ))}
+            </div>
+          )}
 
           {/* Fit All Bounds */}
           <button
             type="button"
-            disabled={pins.length === 0}
+            disabled={pins.length === 0 && engine === 'leaflet'}
             onClick={() => {
               setSelectedPinId(null);
               onSelectCountryCode(null);
-              setFitNonce((n) => n + 1);
+              fitAllPins();
             }}
             className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-xs font-bold text-amber-300 transition-colors disabled:opacity-40"
           >
@@ -522,14 +735,8 @@ const ListenersMapCanvas: React.FC<ListenersWorldMapProps> = ({
                   type="button"
                   onClick={() => {
                     onSelectCountryCode(c.code);
-                    if (c.lat !== null && c.lng !== null) {
-                      setZoomTarget({
-                        lat: c.lat,
-                        lng: c.lng,
-                        zoom: c.cities.length > 0 && precisionMode === 'cities' ? 8 : 5,
-                        nonce: Date.now(),
-                      });
-                    }
+                    const match = pins.find((p) => p.countryCode === c.code);
+                    if (match) zoomToPin(match);
                   }}
                   className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs font-bold flex-shrink-0 transition-all ${
                     active
@@ -556,88 +763,253 @@ const ListenersMapCanvas: React.FC<ListenersWorldMapProps> = ({
         </div>
       )}
 
-      {/* Explicit Sized Map Container (CF2) */}
-      <div className="w-full h-[460px] lg:h-[520px] rounded-2xl overflow-hidden border border-gray-800 relative bg-gray-950">
-        {isFailed ? (
-          <div className="absolute inset-0 flex flex-col items-center justify-center p-6 text-center bg-gray-950/90 z-10">
-            <Radio size={32} className="text-amber-400 mb-3" />
-            <p className="text-sm font-bold text-white">No se pudo cargar Google Maps en este momento</p>
-            <p className="text-xs text-gray-400 mt-1 max-w-md">
-              Verifica tu conexión a internet o los límites de cuota de tu clave de Google Maps Platform.
-            </p>
+      {/* Tile slow/offline alert in Leaflet mode */}
+      {engine === 'leaflet' && tileErrorCount >= 4 && (
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 bg-amber-950/60 border border-amber-500/40 rounded-xl px-4 py-2.5 text-xs text-amber-200">
+          <span>
+            La conexión al servidor de mapas está lenta o interrumpida. Puedes activar el modo sin consumo de red.
+          </span>
+          <button
+            type="button"
+            onClick={() => handleEngineChange('svg')}
+            className="px-3 py-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs flex-shrink-0"
+          >
+            Cambiar a Bajo Consumo (SVG)
+          </button>
+        </div>
+      )}
+
+      {/* Map Viewport */}
+      <div className="w-full h-[460px] lg:h-[520px] rounded-2xl overflow-hidden border border-gray-800 relative bg-slate-950">
+        {engine === 'leaflet' ? (
+          <div ref={mapContainerRef} className="w-full h-full z-0" />
+        ) : (
+          <div className="w-full h-full relative select-none bg-[radial-gradient(circle_at_50%_40%,#0f172a_0%,#020617_100%)]">
+            {/* Offline SVG Zoom Controls */}
+            <div className="absolute top-3 left-3 z-20 flex flex-col gap-1.5">
+              <button
+                type="button"
+                onClick={() =>
+                  setSvgView((v) => ({ ...v, zoom: Math.min(6, +(v.zoom * 1.4).toFixed(2)) }))
+                }
+                title="Acercar mapa"
+                className="w-8 h-8 rounded-lg bg-gray-900/90 hover:bg-gray-800 border border-gray-700 text-white flex items-center justify-center shadow-lg"
+              >
+                <Plus size={15} />
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  setSvgView((v) => ({ ...v, zoom: Math.max(1, +(v.zoom / 1.4).toFixed(2)) }))
+                }
+                title="Alejar mapa"
+                className="w-8 h-8 rounded-lg bg-gray-900/90 hover:bg-gray-800 border border-gray-700 text-white flex items-center justify-center shadow-lg"
+              >
+                <Minus size={15} />
+              </button>
+            </div>
+
+            <div className="absolute top-3 right-3 z-20 px-2.5 py-1 rounded-lg bg-emerald-950/80 border border-emerald-500/40 text-[11px] font-bold text-emerald-300 flex items-center gap-1.5">
+              <WifiOff size={12} />
+              <span>Modo Offline SVG · 0 KB de red</span>
+            </div>
+
+            <svg
+              viewBox={svgViewBox}
+              preserveAspectRatio="xMidYMid meet"
+              onPointerDown={handleSvgPointerDown}
+              onPointerMove={handleSvgPointerMove}
+              onPointerUp={handleSvgPointerUp}
+              onPointerLeave={handleSvgPointerUp}
+              className="w-full h-full cursor-grab active:cursor-grabbing"
+              role="img"
+              aria-label="Mapa mundial vectorial de oyentes"
+            >
+              {/* Subtle latitude/longitude grid */}
+              {[-40, -20, 0, 20, 40, 60].map((lat) => {
+                const { y } = projectLatLngToSvg(lat, 0);
+                return (
+                  <line
+                    key={`lat-${lat}`}
+                    x1={0}
+                    y1={y}
+                    x2={SVG_W}
+                    y2={y}
+                    stroke={lat === 0 ? 'rgba(56,189,248,0.16)' : 'rgba(148,163,184,0.08)'}
+                    strokeWidth={0.6 / svgView.zoom}
+                    strokeDasharray="3 3"
+                  />
+                );
+              })}
+              {[-120, -60, 0, 60, 120].map((lng) => {
+                const { x } = projectLatLngToSvg(0, lng);
+                return (
+                  <line
+                    key={`lng-${lng}`}
+                    x1={x}
+                    y1={0}
+                    x2={x}
+                    y2={SVG_H}
+                    stroke="rgba(148,163,184,0.08)"
+                    strokeWidth={0.6 / svgView.zoom}
+                    strokeDasharray="3 3"
+                  />
+                );
+              })}
+
+              {/* Accurate Local Natural Earth Countries Vector Polygons */}
+              <g>
+                {WORLD_SVG_PATHS.map((d, i) => (
+                  <path
+                    key={i}
+                    d={d}
+                    fill="#1e293b"
+                    stroke="#334155"
+                    strokeWidth={0.65 / svgView.zoom}
+                  />
+                ))}
+              </g>
+
+              {/* Listener Pins */}
+              {pins.map((pin) => {
+                const pt = projectLatLngToSvg(pin.lat, pin.lng);
+                const isSelected = selectedPinId === pin.id;
+                const ratio = maxSessions > 0 ? pin.sessions / maxSessions : 0.3;
+                const radius = (5.5 + ratio * 6.5) / svgView.zoom;
+                const pinFill = isSelected
+                  ? '#fbbf24'
+                  : pin.kind === 'city'
+                    ? '#34d399'
+                    : '#38bdf8';
+
+                return (
+                  <g
+                    key={pin.id}
+                    data-svg-pin="true"
+                    transform={`translate(${pt.x}, ${pt.y})`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      zoomToPin(pin);
+                    }}
+                    onMouseEnter={() => setHoveredSvgPinId(pin.id)}
+                    onMouseLeave={() => setHoveredSvgPinId(null)}
+                    className="cursor-pointer"
+                  >
+                    {pin.isTop && (
+                      <circle
+                        r={radius * 1.9}
+                        fill={pinFill}
+                        opacity={0.22}
+                      >
+                        <animate
+                          attributeName="r"
+                          values={`${radius * 1.3};${radius * 2.4};${radius * 1.3}`}
+                          dur="2.2s"
+                          repeatCount="indefinite"
+                        />
+                        <animate
+                          attributeName="opacity"
+                          values="0.35;0.05;0.35"
+                          dur="2.2s"
+                          repeatCount="indefinite"
+                        />
+                      </circle>
+                    )}
+                    <circle
+                      r={radius}
+                      fill={pinFill}
+                      stroke="#ffffff"
+                      strokeWidth={(isSelected ? 2 : 1.2) / svgView.zoom}
+                    />
+                    <text
+                      y={-radius - 4 / svgView.zoom}
+                      textAnchor="middle"
+                      fill="#f8fafc"
+                      fontSize={10 / svgView.zoom}
+                      fontWeight="800"
+                      style={{ textShadow: '0 1px 3px rgba(0,0,0,0.95)' }}
+                    >
+                      {pin.kind === 'city' ? pin.title : `${pin.flagEmoji} ${pin.countryCode}`} ({pin.sessions})
+                    </text>
+                  </g>
+                );
+              })}
+            </svg>
+
+            {/* Offline SVG Selected / Hovered Detail Overlay */}
+            {(selectedPin || hoveredSvgPin) && (
+              <div className="absolute bottom-3 left-3 right-3 sm:right-auto sm:w-80 z-20 bg-gray-950/95 backdrop-blur-md border border-gray-700 rounded-2xl p-3.5 shadow-2xl text-xs">
+                {(() => {
+                  const active = selectedPin || hoveredSvgPin!;
+                  return (
+                    <>
+                      <div className="flex items-center justify-between gap-2 border-b border-gray-800 pb-2 mb-2">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span className="text-lg leading-none">{active.flagEmoji}</span>
+                          <div className="min-w-0">
+                            <div className="font-black text-white truncate">{active.title}</div>
+                            <div className="text-[11px] text-gray-400 truncate">{active.subtitle}</div>
+                          </div>
+                        </div>
+                        {selectedPin && (
+                          <button
+                            type="button"
+                            onClick={() => setSelectedPinId(null)}
+                            className="text-[11px] font-bold text-gray-400 hover:text-white px-2 py-0.5 rounded bg-gray-800"
+                          >
+                            Cerrar
+                          </button>
+                        )}
+                      </div>
+                      <div className="grid grid-cols-2 gap-2 mb-2">
+                        <div className="bg-gray-900 rounded-lg px-2.5 py-1.5">
+                          <div className="text-[10px] text-gray-400 uppercase font-bold">Sesiones</div>
+                          <div className="text-sm font-black text-amber-400">
+                            {active.sessions} <span className="text-sky-400 text-[11px]">({active.percentage}%)</span>
+                          </div>
+                        </div>
+                        <div className="bg-gray-900 rounded-lg px-2.5 py-1.5">
+                          <div className="text-[10px] text-gray-400 uppercase font-bold">Tiempo</div>
+                          <div className="text-sm font-black text-white">
+                            {formatDurationHuman(active.seconds)}
+                          </div>
+                        </div>
+                      </div>
+                      {active.citiesBreakdown.length > 0 && (
+                        <div className="border-t border-gray-800 pt-2 mb-2 space-y-1 max-h-20 overflow-y-auto">
+                          {active.citiesBreakdown.slice(0, 4).map((ct) => (
+                            <div key={ct.key} className="flex justify-between text-[11px] text-gray-300">
+                              <span className="truncate font-semibold">{ct.name}</span>
+                              <span className="text-emerald-300 font-bold ml-2">
+                                {ct.sessions} ses. · {formatDurationHuman(ct.seconds)}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => zoomToPin(active)}
+                        className="w-full flex items-center justify-center gap-1.5 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs transition-colors"
+                      >
+                        <ZoomIn size={13} />
+                        <span>Acercar esta zona</span>
+                      </button>
+                    </>
+                  );
+                })()}
+              </div>
+            )}
           </div>
-        ) : !isLoaded ? (
-          <div className="absolute inset-0 flex flex-col items-center justify-center bg-gray-950/80 z-10 pointer-events-none">
-            <Loader2 size={28} className="animate-spin text-amber-400 mb-2" />
-            <span className="text-xs font-semibold text-gray-300">Cargando mapa mundial...</span>
-          </div>
-        ) : null}
+        )}
 
-        <GoogleMap
-          mapId="DEMO_MAP_ID"
-          internalUsageAttributionIds={['gmp_mcp_codeassist_v1_aistudio']}
-          defaultCenter={{ lat: 14.5, lng: -68.0 }}
-          defaultZoom={3}
-          mapTypeId={mapTypeId}
-          colorScheme={colorScheme}
-          gestureHandling="greedy"
-          streetViewControl={false}
-          fullscreenControl={true}
-          mapTypeControl={false}
-          style={{ width: '100%', height: '100%' }}
-        >
-          <MapViewportController
-            pins={pins}
-            focusedCountryCode={selectedCountryCode}
-            fitNonce={fitNonce}
-            zoomTarget={zoomTarget}
-          />
-
-          {pins.map((pin) => (
-            <ListenerMarkerWithInfo
-              key={pin.id}
-              pin={pin}
-              isSelected={selectedPinId === pin.id}
-              maxSessions={maxSessions}
-              onSelect={handleSelectPin}
-              onCloseInfo={() => setSelectedPinId(null)}
-              onZoomToPin={handleZoomToPin}
-            />
-          ))}
-        </GoogleMap>
-
-        {isLoaded && pins.length === 0 && (
-          <div className="absolute bottom-4 left-4 right-4 sm:right-auto sm:max-w-sm bg-gray-950/90 backdrop-blur-md border border-gray-700 rounded-xl px-4 py-3 text-xs text-gray-200 shadow-xl">
+        {pins.length === 0 && (
+          <div className="absolute bottom-4 left-4 right-4 sm:right-auto sm:max-w-sm z-20 bg-gray-950/90 backdrop-blur-md border border-gray-700 rounded-xl px-4 py-3 text-xs text-gray-200 shadow-xl pointer-events-none">
             <strong className="text-amber-400 block mb-0.5">Sin pines geográficos en este período</strong>
             A medida que los oyentes se conecten, aparecerán aquí sus marcadores con país, ciudad y tiempo de escucha.
           </div>
         )}
       </div>
     </div>
-  );
-};
-
-export const ListenersWorldMap: React.FC<ListenersWorldMapProps> = (props) => {
-  if (!GOOGLE_MAPS_API_KEY) {
-    return (
-      <div className="bg-gray-900/90 border border-gray-800 rounded-3xl p-6 shadow-xl text-center">
-        <MapPin size={28} className="text-amber-400 mx-auto mb-2" />
-        <h3 className="text-base font-black text-white">Mapa Geográfico de Oyentes</h3>
-        <p className="text-xs text-gray-400 mt-1">
-          Configura la variable <code className="text-amber-300">VITE_GOOGLE_MAPS_API_KEY</code> para visualizar el mapa interactivo de Google Maps.
-        </p>
-      </div>
-    );
-  }
-
-  return (
-    <APIProvider
-      apiKey={GOOGLE_MAPS_API_KEY}
-      libraries={['marker']}
-      language="es"
-      region="VE"
-    >
-      <ListenersMapCanvas {...props} />
-    </APIProvider>
   );
 };
