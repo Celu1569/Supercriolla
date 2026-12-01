@@ -197,6 +197,9 @@ const sanitizeBrandConfig = (cfg: SiteConfig): SiteConfig => {
 
   // Safeguard: Only set default if user has never specified a station name or colors
   if (!c.general.stationName) c.general.stationName = DEFAULT_CONFIG.general.stationName;
+  if (!c.general.streamUrl || /redradioypc\.com:8010(?:\/live)?\/?$/i.test(c.general.streamUrl.trim())) {
+    c.general.streamUrl = DEFAULT_CONFIG.general.streamUrl;
+  }
   if (!c.appearance.primaryColor) c.appearance.primaryColor = DEFAULT_CONFIG.appearance.primaryColor;
   if (!c.appearance.defaultViewMode) c.appearance.defaultViewMode = 'web';
   if (c.appearance.showViewModeToggle === undefined) c.appearance.showViewModeToggle = true;

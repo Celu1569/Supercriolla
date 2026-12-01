@@ -157,7 +157,7 @@ export const RadioAudioProvider: React.FC<{ children: ReactNode }> = ({ children
   const fetchMetadata = useCallback(
     async (force = false) => {
       setIsFetchingMetadata(true);
-      const streamUrl = config.general.streamUrl || 'https://redradioypc.com:8010/live';
+      const streamUrl = config.general.streamUrl || 'https://redradioypc.com:8011/live';
 
       try {
         const response = await fetch(
@@ -272,7 +272,7 @@ export const RadioAudioProvider: React.FC<{ children: ReactNode }> = ({ children
   }, [volume, isMuted]);
 
   const getStreamUrls = useCallback(() => {
-    const rawDirect = config.general.streamUrl || 'https://redradioypc.com:8010/live';
+    const rawDirect = config.general.streamUrl || 'https://redradioypc.com:8011/live';
     const isHttpsPage = typeof window !== 'undefined' && window.location.protocol === 'https:';
     const isHttpStream = rawDirect.startsWith('http:');
     const hasNonStandardPort = /:\d+/.test(rawDirect) && !rawDirect.includes(':443') && !rawDirect.includes(':80');

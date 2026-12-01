@@ -4,7 +4,7 @@ import { Radio, Play, Pause, Volume2, VolumeX, Maximize, Minimize, Clock, Copy, 
 import { resolveDirectImageUrl } from '../utils/imageUrl';
 import { io, Socket } from 'socket.io-client';
 import { parseAndResolveStreamMetadata, resolveMusicArtwork, fetchIcecastStatusFromBrowser, isRealMusicCover, DEFAULT_RADIO_COVER } from '../utils/musicMetadata';
-import { recordListenerSession, recordPeakListenerCount } from '../utils/listenerAnalytics';
+import { recordListenerSession, recordPeakListenerCount, createSectionEngagementController } from '../utils/listenerAnalytics';
 import { SongInsightsPanel } from './SongInsightsPanel';
 import { BackgroundEffects } from './BackgroundEffects';
 
@@ -40,7 +40,7 @@ export const SmartDisplayView: React.FC = () => {
   // Metadata state
   const stationName = config.general.stationName || "BUENÍSIMA 98.7 FM";
   const defaultSlogan = config.appearance.radioPlayer?.slogan || "La Radio de la Buena Vibra";
-  const streamUrl = config.general.streamUrl || 'https://redradioypc.com:8010/live';
+  const streamUrl = config.general.streamUrl || 'https://redradioypc.com:8011/live';
 
   const [metadata, setMetadata] = useState<MetadataState>(() => {
     try {
@@ -241,12 +241,29 @@ export const SmartDisplayView: React.FC = () => {
     };
   }, [applyMetadata]);
 
-  // Polling fallback + listener stat
+  // Polling fallback + listener stat & TV display connection duration tracking
   useEffect(() => {
     recordListenerSession('visit');
     fetchMetadata();
     const interval = setInterval(fetchMetadata, 8000);
-    return () => clearInterval(interval);
+
+    const tracker = createSectionEngagementController();
+    tracker.setActiveSection('tv_display');
+    const tickInterval = setInterval(() => tracker.tick(), 5000);
+    const onVis = () => {
+      if (document.visibilityState === 'hidden') tracker.flush();
+    };
+    const onHide = () => tracker.flush();
+    document.addEventListener('visibilitychange', onVis);
+    window.addEventListener('pagehide', onHide);
+
+    return () => {
+      clearInterval(interval);
+      clearInterval(tickInterval);
+      document.removeEventListener('visibilitychange', onVis);
+      window.removeEventListener('pagehide', onHide);
+      tracker.flush();
+    };
   }, [fetchMetadata]);
 
   // Audio Playback Handlers

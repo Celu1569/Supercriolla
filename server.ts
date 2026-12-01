@@ -113,6 +113,78 @@ async function startServer() {
     res.json({ status: "ok" });
   });
 
+  // Visitor GeoIP country detection for audience analytics
+  const geoIpCache = new Map<string, { countryCode: string; countryName: string; ts: number }>();
+  const regionDisplayEs = typeof Intl !== "undefined" && Intl.DisplayNames
+    ? new Intl.DisplayNames(["es"], { type: "region" })
+    : null;
+
+  const resolveCountryNameEs = (code: string, fallback = ""): string => {
+    const clean = (code || "").trim().toUpperCase();
+    if (!/^[A-Z]{2}$/.test(clean) || clean === "XX" || clean === "ZZ") return fallback || "Desconocido";
+    try {
+      return regionDisplayEs?.of(clean) || fallback || clean;
+    } catch {
+      return fallback || clean;
+    }
+  };
+
+  app.get("/api/analytics/geo", async (req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    try {
+      const headerCode = String(
+        req.headers["x-appengine-country"] ||
+        req.headers["cf-ipcountry"] ||
+        req.headers["x-vercel-ip-country"] ||
+        req.headers["x-country-code"] ||
+        ""
+      ).trim().toUpperCase();
+
+      if (/^[A-Z]{2}$/.test(headerCode) && headerCode !== "XX" && headerCode !== "T1" && headerCode !== "ZZ") {
+        return res.json({
+          countryCode: headerCode,
+          countryName: resolveCountryNameEs(headerCode),
+          source: "header",
+        });
+      }
+
+      const forwardedFor = String(req.headers["x-forwarded-for"] || "");
+      const rawIp = forwardedFor.split(",")[0]?.trim() || req.socket.remoteAddress || "";
+      const cleanIp = rawIp.replace(/^::ffff:/, "").trim();
+
+      const isPrivateIp =
+        !cleanIp ||
+        cleanIp === "::1" ||
+        cleanIp === "127.0.0.1" ||
+        cleanIp.startsWith("10.") ||
+        cleanIp.startsWith("192.168.") ||
+        /^172\.(1[6-9]|2\d|3[0-1])\./.test(cleanIp);
+
+      if (isPrivateIp) {
+        return res.json({ countryCode: "UN", countryName: "Desconocido", source: "local" });
+      }
+
+      const cached = geoIpCache.get(cleanIp);
+      if (cached && Date.now() - cached.ts < 6 * 60 * 60 * 1000) {
+        return res.json({ countryCode: cached.countryCode, countryName: cached.countryName, source: "cache" });
+      }
+
+      const geoRes = await axios.get(`https://ipwho.is/${encodeURIComponent(cleanIp)}`, {
+        timeout: 2500,
+        headers: { Accept: "application/json" },
+      });
+      if (geoRes.data?.success && geoRes.data?.country_code) {
+        const code = String(geoRes.data.country_code).toUpperCase();
+        const name = resolveCountryNameEs(code, geoRes.data.country);
+        geoIpCache.set(cleanIp, { countryCode: code, countryName: name, ts: Date.now() });
+        return res.json({ countryCode: code, countryName: name, source: "ipwho" });
+      }
+    } catch {
+      // Non-fatal fallback
+    }
+    return res.json({ countryCode: "UN", countryName: "Desconocido", source: "fallback" });
+  });
+
   // Robust metadata API with Icecast JSON, ICY stream title & iTunes Cover Art lookup
   const DEFAULT_COVER = "https://i.ibb.co/kVQLN1F1/Logo-Buenisima-esfera-512x256.png";
   let cachedMetadata = { 
@@ -122,7 +194,7 @@ async function startServer() {
     updatedAt: Date.now()
   };
   let lastMetadataFetch = 0;
-  let activeStreamUrl = "https://redradioypc.com:8010/live";
+  let activeStreamUrl = "https://redradioypc.com:8011/live";
 
   // Realtime SSE connected clients
   const sseClients = new Set<express.Response>();
@@ -614,9 +686,9 @@ async function startServer() {
     }
   });
 
-  // Audio stream proxy endpoint to bypass CORS, firewall port 8010 blocks, and SSL issues
+  // Audio stream proxy endpoint to bypass CORS, firewall non-standard port blocks, and SSL issues
   app.get("/api/stream", async (req, res) => {
-    const targetUrl = (req.query.url as string) || activeStreamUrl || "https://redradioypc.com:8010/live";
+    const targetUrl = (req.query.url as string) || activeStreamUrl || "https://redradioypc.com:8011/live";
 
     res.setHeader("Content-Type", "audio/aac");
     res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");

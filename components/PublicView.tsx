@@ -12,6 +12,7 @@ import { ProgramCarousel } from './ProgramCarousel';
 import { SongRequestForm } from './SongRequestForm';
 import { AdvertisingSidebar } from './AdvertisingSidebar';
 import { NewsItem, ProgramItem } from '../types';
+import { createSectionEngagementController } from '../utils/listenerAnalytics';
 
 interface PublicViewProps {
   onEnableAppMode?: () => void;
@@ -231,6 +232,69 @@ const PublicView: React.FC<PublicViewProps> = ({
 
       fetchRss();
   }, [config.content.news?.rssFeeds]);
+
+  // Track active visible section connection duration & flush periodically to Firestore
+  useEffect(() => {
+    const tracker = createSectionEngagementController();
+    const sectionIds = ['hero', 'topvideos', 'podcast', 'program', 'gallery', 'news', 'clients', 'donations', 'contact'];
+    const visibilityRatios = new Map<string, number>();
+
+    let observer: IntersectionObserver | null = null;
+    if (typeof IntersectionObserver !== 'undefined') {
+      observer = new IntersectionObserver(
+        (entries) => {
+          entries.forEach((entry) => {
+            const rawId = entry.target.id;
+            if (!rawId) return;
+            const canonicalId = rawId === 'donations' ? 'chat' : rawId;
+            visibilityRatios.set(canonicalId, entry.isIntersecting ? entry.intersectionRatio : 0);
+          });
+
+          let bestId = '';
+          let bestRatio = 0;
+          visibilityRatios.forEach((ratio, id) => {
+            if (ratio > bestRatio) {
+              bestRatio = ratio;
+              bestId = id;
+            }
+          });
+          if (bestId && bestRatio > 0.12) {
+            tracker.setActiveSection(bestId);
+          }
+        },
+        { threshold: [0, 0.2, 0.45, 0.7] }
+      );
+
+      sectionIds.forEach((id) => {
+        const el = document.getElementById(id);
+        if (el) observer?.observe(el);
+      });
+    }
+
+    const tickInterval = setInterval(() => {
+      tracker.tick();
+    }, 5000);
+
+    const handleVisibilityOrHide = () => {
+      if (document.visibilityState === 'hidden') {
+        tracker.flush();
+      }
+    };
+    const handlePageHide = () => {
+      tracker.flush();
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityOrHide);
+    window.addEventListener('pagehide', handlePageHide);
+
+    return () => {
+      clearInterval(tickInterval);
+      document.removeEventListener('visibilitychange', handleVisibilityOrHide);
+      window.removeEventListener('pagehide', handlePageHide);
+      observer?.disconnect();
+      tracker.flush();
+    };
+  }, [config.layout?.sections]);
 
 
   // State to control visibility of sections

@@ -3176,7 +3176,7 @@ export const AdminPanel: React.FC = () => {
                          type="text"
                          value={formData.general.streamUrl}
                          onChange={(e) => setFormData(prev => ({ ...prev, general: { ...prev.general, streamUrl: e.target.value } }))}
-                         placeholder="https://redradioypc.com:8010/live"
+                         placeholder="https://redradioypc.com:8011/live"
                          className="w-full bg-gray-900 border border-gray-700 text-white p-3 rounded-xl focus:border-secondary outline-none text-sm font-mono"
                        />
                      </div>

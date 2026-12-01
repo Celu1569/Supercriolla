@@ -46,6 +46,7 @@ import { TikTok } from './TikTokIcon';
 import { DEFAULT_VISUALIZER_PROFILE } from '../constants';
 import { NewsItem, ProgramItem } from '../types';
 import { resolveDirectImageUrl } from '../utils/imageUrl';
+import { createSectionEngagementController } from '../utils/listenerAnalytics';
 
 interface RadioAppShellProps {
   onDisableAppMode: () => void;
@@ -176,6 +177,41 @@ export const RadioAppShell: React.FC<RadioAppShellProps> = ({
 
   const isDark = config.appearance.themeMode !== 'light';
   const hasCustomBg = !!(config.appearance.seasonal?.enabled && config.appearance.seasonal.backgroundType !== 'theme');
+
+  const engagementTrackerRef = React.useRef<ReturnType<typeof createSectionEngagementController> | null>(null);
+
+  useEffect(() => {
+    const tracker = createSectionEngagementController();
+    engagementTrackerRef.current = tracker;
+    const interval = setInterval(() => tracker.tick(), 5000);
+    const onVis = () => {
+      if (document.visibilityState === 'hidden') tracker.flush();
+    };
+    const onHide = () => tracker.flush();
+    document.addEventListener('visibilitychange', onVis);
+    window.addEventListener('pagehide', onHide);
+    return () => {
+      clearInterval(interval);
+      document.removeEventListener('visibilitychange', onVis);
+      window.removeEventListener('pagehide', onHide);
+      tracker.flush();
+      engagementTrackerRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    const tabToSectionMap: Record<AppTab, string> = {
+      home: 'hero',
+      radio: 'podcast',
+      programs: 'program',
+      news: 'news',
+      community: 'chat',
+      clients: 'clients',
+      gallery: 'gallery',
+      contact: 'contact',
+    };
+    engagementTrackerRef.current?.setActiveSection(tabToSectionMap[activeTab] || 'hero');
+  }, [activeTab]);
 
   useEffect(() => {
     if (!navigationSignal?.sectionId) return;

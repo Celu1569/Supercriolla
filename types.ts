@@ -542,6 +542,19 @@ export interface SiteConfig {
   social: SocialLinks;
 }
 
+export interface CountryDailyStat {
+  code: string;
+  name: string;
+  sessions: number;
+  seconds: number;
+}
+
+export interface SectionDailyStat {
+  id: string;
+  seconds: number;
+  views: number;
+}
+
 export interface DailyListenerStat {
   date: string;           // 'YYYY-MM-DD'
   totalListeners: number; // Recorded listener sessions/plays
@@ -549,6 +562,9 @@ export interface DailyListenerStat {
   songRequests: number;   // WhatsApp song requests sent
   chatMessages: number;   // Chat messages logged that day
   whatsappMessages?: number; // Synced WhatsApp messages from Google Drive
+  totalSeconds?: number;  // Total connection duration in seconds
+  countries?: Record<string, CountryDailyStat>;
+  sections?: Record<string, SectionDailyStat>;
   updatedAt: string;      // ISO string
 }
 

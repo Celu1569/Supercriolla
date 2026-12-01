@@ -95,7 +95,7 @@ export const DEFAULT_CONFIG: SiteConfig = {
   general: {
     stationName: "BUENÍSIMA",
     // User provided stream
-    streamUrl: "https://redradioypc.com:8010/live", 
+    streamUrl: "https://redradioypc.com:8011/live", 
     logoUrl: "https://i.ibb.co/ZptWRz8G/LOGO-2.png", 
     contactEmail: "contacto@buenisima.com",
     contactPhone: "+584144105077",

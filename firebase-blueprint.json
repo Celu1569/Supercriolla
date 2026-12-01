@@ -68,6 +68,18 @@
           "type": "number",
           "description": "WhatsApp messages synced from Google Drive messaging file"
         },
+        "totalSeconds": {
+          "type": "number",
+          "description": "Total listener connection time in seconds"
+        },
+        "countries": {
+          "type": "object",
+          "description": "Per-country session counts and connection duration keyed by ISO country code"
+        },
+        "sections": {
+          "type": "object",
+          "description": "Per-section connection duration in seconds and views keyed by section ID"
+        },
         "updatedAt": {
           "type": "string",
           "description": "Last update ISO timestamp"

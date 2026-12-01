@@ -3,7 +3,7 @@ import http from 'http';
 import https from 'https';
 
 const DEFAULT_COVER = 'https://i.ibb.co/kVQLN1F1/Logo-Buenisima-esfera-512x256.png';
-const DEFAULT_STREAM = 'https://redradioypc.com:8010/live';
+const DEFAULT_STREAM = 'https://redradioypc.com:8011/live';
 
 const STOP_WORDS = new Set(['el', 'la', 'los', 'las', 'de', 'del', 'al', 'y', 'e', 'the', 'a', 'an', 'of', 'in', 'on', 'con', 'ft', 'feat']);
 

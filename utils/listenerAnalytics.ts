@@ -12,7 +12,9 @@ import {
 } from 'firebase/firestore';
 import { auth, db, hasFirebaseKeys } from '../firebase';
 import {
+  CountryDailyStat,
   DailyListenerStat,
+  SectionDailyStat,
   WhatsAppDriveSyncSummary,
   WhatsAppSyncedMessage,
 } from '../types';
@@ -60,6 +62,267 @@ export function handleFirestoreError(
   throw new Error(JSON.stringify(errInfo));
 }
 
+export type AnalyticsPeriodId = '1d' | '7d' | '15d' | '30d';
+
+export const PERIOD_DAYS_MAP: Record<AnalyticsPeriodId, number> = {
+  '1d': 1,
+  '7d': 7,
+  '15d': 15,
+  '30d': 30,
+};
+
+export const SECTION_LABELS: Record<string, string> = {
+  hero: 'Inicio / Reproductor',
+  topvideos: 'Lo Más Viral',
+  ribbons: 'Cintillos Destacados',
+  podcast: 'Podcast / En Vivo',
+  program: 'Programación',
+  gallery: 'Galería',
+  news: 'Noticias',
+  clients: 'Aliados y Clientes',
+  chat: 'Comunidad / Chat',
+  contact: 'Contacto',
+  tv_display: 'Pantalla TV',
+};
+
+export const getSectionDisplayName = (sectionId: string): string => {
+  const clean = (sectionId || '').toLowerCase().trim();
+  if (clean === 'donations') return SECTION_LABELS.chat;
+  return SECTION_LABELS[clean] || sectionId;
+};
+
+const COUNTRY_NAME_FALLBACK: Record<string, string> = {
+  VE: 'Venezuela',
+  US: 'Estados Unidos',
+  CO: 'Colombia',
+  ES: 'España',
+  MX: 'México',
+  AR: 'Argentina',
+  CL: 'Chile',
+  PE: 'Perú',
+  DO: 'República Dominicana',
+  PA: 'Panamá',
+  EC: 'Ecuador',
+  CR: 'Costa Rica',
+  GT: 'Guatemala',
+  BO: 'Bolivia',
+  PY: 'Paraguay',
+  UY: 'Uruguay',
+  CU: 'Cuba',
+  PR: 'Puerto Rico',
+  BR: 'Brasil',
+  CA: 'Canadá',
+  GB: 'Reino Unido',
+  FR: 'Francia',
+  IT: 'Italia',
+  DE: 'Alemania',
+  PT: 'Portugal',
+  UN: 'Desconocido',
+};
+
+const TIMEZONE_TO_COUNTRY: Record<string, string> = {
+  'America/Caracas': 'VE',
+  'America/Bogota': 'CO',
+  'America/New_York': 'US',
+  'America/Chicago': 'US',
+  'America/Denver': 'US',
+  'America/Los_Angeles': 'US',
+  'America/Phoenix': 'US',
+  'America/Detroit': 'US',
+  'America/Indiana/Indianapolis': 'US',
+  'Pacific/Honolulu': 'US',
+  'America/Anchorage': 'US',
+  'America/Mexico_City': 'MX',
+  'America/Cancun': 'MX',
+  'America/Monterrey': 'MX',
+  'America/Tijuana': 'MX',
+  'Europe/Madrid': 'ES',
+  'Atlantic/Canary': 'ES',
+  'America/Argentina/Buenos_Aires': 'AR',
+  'America/Buenos_Aires': 'AR',
+  'America/Santiago': 'CL',
+  'America/Lima': 'PE',
+  'America/Santo_Domingo': 'DO',
+  'America/Panama': 'PA',
+  'America/Guayaquil': 'EC',
+  'America/Costa_Rica': 'CR',
+  'America/Guatemala': 'GT',
+  'America/La_Paz': 'BO',
+  'America/Asuncion': 'PY',
+  'America/Montevideo': 'UY',
+  'America/Havana': 'CU',
+  'America/Puerto_Rico': 'PR',
+  'America/Sao_Paulo': 'BR',
+  'America/Toronto': 'CA',
+  'America/Vancouver': 'CA',
+  'Europe/London': 'GB',
+  'Europe/Paris': 'FR',
+  'Europe/Rome': 'IT',
+  'Europe/Berlin': 'DE',
+  'Europe/Lisbon': 'PT',
+};
+
+export const countryCodeToFlagEmoji = (code: string): string => {
+  const clean = (code || '').trim().toUpperCase();
+  if (!/^[A-Z]{2}$/.test(clean) || clean === 'UN' || clean === 'XX' || clean === 'ZZ') {
+    return '🌍';
+  }
+  try {
+    return String.fromCodePoint(
+      127397 + clean.charCodeAt(0),
+      127397 + clean.charCodeAt(1)
+    );
+  } catch {
+    return '🌍';
+  }
+};
+
+export const getCountryFlagUrl = (code: string): string | null => {
+  const clean = (code || '').trim().toLowerCase();
+  if (!/^[a-z]{2}$/.test(clean) || clean === 'un' || clean === 'xx' || clean === 'zz') {
+    return null;
+  }
+  return `https://flagcdn.com/w40/${clean}.png`;
+};
+
+export const getCountryDisplayName = (code: string, fallback = ''): string => {
+  const clean = (code || '').trim().toUpperCase();
+  if (!/^[A-Z]{2}$/.test(clean) || clean === 'UN' || clean === 'XX' || clean === 'ZZ') {
+    return fallback || 'Otros / Desconocido';
+  }
+  try {
+    if (typeof Intl !== 'undefined' && Intl.DisplayNames) {
+      const dn = new Intl.DisplayNames(['es'], { type: 'region' });
+      const resolved = dn.of(clean);
+      if (resolved && resolved !== clean) return resolved;
+    }
+  } catch {
+    // Fallback below
+  }
+  return COUNTRY_NAME_FALLBACK[clean] || fallback || clean;
+};
+
+export const formatDurationHuman = (totalSeconds: number): string => {
+  const sec = Math.max(0, Math.round(totalSeconds || 0));
+  if (sec < 60) return `${sec}s`;
+  const hrs = Math.floor(sec / 3600);
+  const mins = Math.floor((sec % 3600) / 60);
+  const remSecs = sec % 60;
+  if (hrs > 0) {
+    return `${hrs}h ${String(mins).padStart(2, '0')}m`;
+  }
+  return remSecs > 0 ? `${mins}m ${String(remSecs).padStart(2, '0')}s` : `${mins}m`;
+};
+
+export interface VisitorGeoInfo {
+  code: string;
+  name: string;
+}
+
+const GEO_SESSION_KEY = 'buenisima_visitor_geo_v1';
+let geoDetectPromise: Promise<VisitorGeoInfo> | null = null;
+
+export async function detectVisitorCountry(): Promise<VisitorGeoInfo> {
+  if (typeof window === 'undefined') {
+    return { code: 'UN', name: 'Desconocido' };
+  }
+
+  try {
+    const cached = sessionStorage.getItem(GEO_SESSION_KEY);
+    if (cached) {
+      const parsed = JSON.parse(cached) as VisitorGeoInfo;
+      if (parsed?.code && parsed.code !== 'UN') {
+        return parsed;
+      }
+    }
+  } catch {
+    // Ignore storage read issues
+  }
+
+  if (geoDetectPromise) return geoDetectPromise;
+
+  geoDetectPromise = (async (): Promise<VisitorGeoInfo> => {
+    let resolved: VisitorGeoInfo = { code: 'UN', name: 'Desconocido' };
+
+    // 1. Try local Node backend GeoIP endpoint (fast, avoids browser blockers)
+    try {
+      const res = await fetch('/api/analytics/geo', {
+        headers: { Accept: 'application/json' },
+      });
+      if (res.ok && (res.headers.get('content-type') || '').includes('application/json')) {
+        const data = await res.json();
+        const code = String(data?.countryCode || '').toUpperCase();
+        if (/^[A-Z]{2}$/.test(code) && code !== 'UN' && code !== 'XX') {
+          resolved = {
+            code,
+            name: getCountryDisplayName(code, data?.countryName || ''),
+          };
+        }
+      }
+    } catch {
+      // Continue to browser GeoIP fallback
+    }
+
+    // 2. Browser GeoIP fallback (works in static Netlify builds and proxies public client IP)
+    if (resolved.code === 'UN') {
+      try {
+        const ctrl = new AbortController();
+        const t = setTimeout(() => ctrl.abort(), 2800);
+        const res = await fetch('https://ipwho.is/', {
+          signal: ctrl.signal,
+          headers: { Accept: 'application/json' },
+        });
+        clearTimeout(t);
+        if (res.ok) {
+          const data = await res.json();
+          const code = String(data?.country_code || '').toUpperCase();
+          if (data?.success && /^[A-Z]{2}$/.test(code)) {
+            resolved = {
+              code,
+              name: getCountryDisplayName(code, data?.country || ''),
+            };
+          }
+        }
+      } catch {
+        // Fallback to timezone below
+      }
+    }
+
+    // 3. Timezone / browser locale hint when running offline or behind local proxy
+    if (resolved.code === 'UN') {
+      try {
+        const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || '';
+        const tzCode = TIMEZONE_TO_COUNTRY[tz];
+        if (tzCode) {
+          resolved = {
+            code: tzCode,
+            name: getCountryDisplayName(tzCode),
+          };
+        } else if (navigator.language && navigator.language.includes('-')) {
+          const langRegion = navigator.language.split('-')[1]?.toUpperCase();
+          if (langRegion && /^[A-Z]{2}$/.test(langRegion)) {
+            resolved = {
+              code: langRegion,
+              name: getCountryDisplayName(langRegion),
+            };
+          }
+        }
+      } catch {
+        // Ignore
+      }
+    }
+
+    try {
+      sessionStorage.setItem(GEO_SESSION_KEY, JSON.stringify(resolved));
+    } catch {
+      // Ignore
+    }
+    return resolved;
+  })();
+
+  return geoDetectPromise;
+}
+
 export const getLocalDateKey = (date = new Date()): string => {
   const y = date.getFullYear();
   const m = String(date.getMonth() + 1).padStart(2, '0');
@@ -67,10 +330,11 @@ export const getLocalDateKey = (date = new Date()): string => {
   return `${y}-${m}-${d}`;
 };
 
-export const getLast7DateKeys = (): string[] => {
+export const getDateKeysForPeriod = (daysCount: number): string[] => {
+  const safeCount = Math.max(1, daysCount);
   const keys: string[] = [];
   const today = new Date();
-  for (let i = 6; i >= 0; i--) {
+  for (let i = safeCount - 1; i >= 0; i--) {
     const dt = new Date(today);
     dt.setDate(today.getDate() - i);
     keys.push(getLocalDateKey(dt));
@@ -78,8 +342,11 @@ export const getLast7DateKeys = (): string[] => {
   return keys;
 };
 
+export const getLast7DateKeys = (): string[] => getDateKeysForPeriod(7);
+
 /**
- * Records a unique browser session listener visit/play once per day-session in Firestore.
+ * Records a unique browser session listener visit/play once per day-session in Firestore,
+ * including detected visitor country.
  */
 export async function recordListenerSession(source: 'visit' | 'play' = 'visit'): Promise<void> {
   if (!hasFirebaseKeys || !db || typeof window === 'undefined') return;
@@ -92,21 +359,48 @@ export async function recordListenerSession(source: 'visit' | 'play' = 'visit'):
     // Ignore storage issues
   }
 
+  let geo: VisitorGeoInfo = { code: 'UN', name: 'Desconocido' };
+  try {
+    geo = await detectVisitorCountry();
+  } catch {
+    // Ignore
+  }
+
+  let shouldIncrementCountrySession = false;
+  const countrySessionKey = `buenisima_geo_session_${dateKey}`;
+  try {
+    if (!sessionStorage.getItem(countrySessionKey)) {
+      sessionStorage.setItem(countrySessionKey, '1');
+      shouldIncrementCountrySession = true;
+    }
+  } catch {
+    shouldIncrementCountrySession = source === 'visit';
+  }
+
   const path = `listener_stats/${dateKey}`;
   try {
     const ref = doc(db, 'listener_stats', dateKey);
-    await setDoc(
-      ref,
-      {
-        date: dateKey,
-        totalListeners: increment(1),
-        peakListeners: increment(0),
-        songRequests: increment(0),
-        chatMessages: increment(0),
-        updatedAt: new Date().toISOString()
-      },
-      { merge: true }
-    );
+    const payload: Record<string, unknown> = {
+      date: dateKey,
+      totalListeners: increment(1),
+      peakListeners: increment(0),
+      songRequests: increment(0),
+      chatMessages: increment(0),
+      updatedAt: new Date().toISOString()
+    };
+
+    if (geo.code) {
+      payload.countries = {
+        [geo.code]: {
+          code: geo.code,
+          name: geo.name,
+          sessions: increment(shouldIncrementCountrySession ? 1 : 0),
+          seconds: increment(0),
+        }
+      };
+    }
+
+    await setDoc(ref, payload, { merge: true });
   } catch (error) {
     console.warn('Could not record listener session:', error);
     try {
@@ -115,6 +409,154 @@ export async function recordListenerSession(source: 'visit' | 'play' = 'visit'):
       // Non-fatal telemetry failure shouldn't break playback
     }
   }
+}
+
+/**
+ * Persists batched connection seconds per section and per country into Firestore `listener_stats/{dateKey}`.
+ */
+export async function recordEngagementBatch(
+  sectionSeconds: Record<string, number>,
+  sectionViews: Record<string, number>
+): Promise<void> {
+  if (!hasFirebaseKeys || !db || typeof window === 'undefined') return;
+
+  const cleanSecEntries = Object.entries(sectionSeconds).filter(
+    ([id, sec]) => id && Number.isFinite(sec) && sec > 0
+  );
+  const cleanViewEntries = Object.entries(sectionViews).filter(
+    ([id, views]) => id && Number.isFinite(views) && views > 0
+  );
+
+  if (cleanSecEntries.length === 0 && cleanViewEntries.length === 0) return;
+
+  const dateKey = getLocalDateKey();
+  const totalDeltaSeconds = cleanSecEntries.reduce((sum, [, sec]) => sum + Math.round(sec), 0);
+
+  let geo: VisitorGeoInfo = { code: 'UN', name: 'Desconocido' };
+  try {
+    geo = await detectVisitorCountry();
+  } catch {
+    // Non-fatal
+  }
+
+  const sectionsMap: Record<string, unknown> = {};
+  const allSectionIds = new Set([
+    ...cleanSecEntries.map(([id]) => id),
+    ...cleanViewEntries.map(([id]) => id),
+  ]);
+
+  allSectionIds.forEach((secId) => {
+    const sDelta = Math.round(sectionSeconds[secId] || 0);
+    const vDelta = Math.round(sectionViews[secId] || 0);
+    if (sDelta > 0 || vDelta > 0) {
+      sectionsMap[secId] = {
+        id: secId,
+        seconds: increment(sDelta),
+        views: increment(vDelta),
+      };
+    }
+  });
+
+  const payload: Record<string, unknown> = {
+    date: dateKey,
+    totalSeconds: increment(totalDeltaSeconds),
+    sections: sectionsMap,
+    updatedAt: new Date().toISOString(),
+  };
+
+  if (totalDeltaSeconds > 0 && geo.code) {
+    payload.countries = {
+      [geo.code]: {
+        code: geo.code,
+        name: geo.name,
+        sessions: increment(0),
+        seconds: increment(totalDeltaSeconds),
+      },
+    };
+  }
+
+  try {
+    await setDoc(doc(db, 'listener_stats', dateKey), payload, { merge: true });
+  } catch {
+    // Non-fatal engagement telemetry failure
+  }
+}
+
+/**
+ * Helper controller to accumulate active section connection time safely and flush periodically.
+ */
+export function createSectionEngagementController() {
+  let currentSection = 'hero';
+  const pendingSeconds: Record<string, number> = {};
+  const pendingViews: Record<string, number> = {};
+  let lastTickMs = Date.now();
+  let lastFlushMs = Date.now();
+
+  const markSectionViewIfNew = (sectionId: string) => {
+    if (!sectionId || typeof window === 'undefined') return;
+    const dateKey = getLocalDateKey();
+    const key = `buenisima_sec_view_${dateKey}_${sectionId}`;
+    try {
+      if (!sessionStorage.getItem(key)) {
+        sessionStorage.setItem(key, '1');
+        pendingViews[sectionId] = (pendingViews[sectionId] || 0) + 1;
+      }
+    } catch {
+      // Ignore
+    }
+  };
+
+  const commitElapsed = () => {
+    const now = Date.now();
+    if (typeof document !== 'undefined' && document.visibilityState !== 'visible') {
+      lastTickMs = now;
+      return;
+    }
+    const elapsedSec = Math.floor((now - lastTickMs) / 1000);
+    if (elapsedSec > 0 && elapsedSec <= 60) {
+      pendingSeconds[currentSection] = (pendingSeconds[currentSection] || 0) + elapsedSec;
+      lastTickMs = now;
+    } else if (elapsedSec > 60) {
+      // Tab woke up after sleep; reset timer without inflating
+      lastTickMs = now;
+    }
+  };
+
+  const flush = async () => {
+    commitElapsed();
+    const secSnapshot = { ...pendingSeconds };
+    const viewsSnapshot = { ...pendingViews };
+
+    Object.keys(pendingSeconds).forEach((k) => delete pendingSeconds[k]);
+    Object.keys(pendingViews).forEach((k) => delete pendingViews[k]);
+    lastFlushMs = Date.now();
+
+    await recordEngagementBatch(secSnapshot, viewsSnapshot);
+  };
+
+  const setActiveSection = (nextSection: string) => {
+    if (!nextSection) return;
+    commitElapsed();
+    if (nextSection !== currentSection) {
+      currentSection = nextSection;
+    }
+    markSectionViewIfNew(nextSection);
+  };
+
+  const tick = () => {
+    commitElapsed();
+    if (Date.now() - lastFlushMs >= 20000) {
+      flush();
+    }
+  };
+
+  markSectionViewIfNew(currentSection);
+
+  return {
+    setActiveSection,
+    tick,
+    flush,
+  };
 }
 
 /**
@@ -173,8 +615,41 @@ export async function recordSongRequestEvent(): Promise<void> {
   }
 }
 
+export interface PeriodSessionSummary {
+  periodId: AnalyticsPeriodId;
+  label: string;
+  daysCount: number;
+  sessions: number;
+  avgDailySessions: number;
+  peakListeners: number;
+  totalSeconds: number;
+  avgSessionSeconds: number;
+  songRequests: number;
+  chatMessages: number;
+  whatsappMessages: number;
+}
+
+export interface CountrySummaryItem {
+  code: string;
+  name: string;
+  flagEmoji: string;
+  flagUrl: string | null;
+  sessions: number;
+  seconds: number;
+  percentage: number;
+}
+
+export interface SectionSummaryItem {
+  id: string;
+  label: string;
+  seconds: number;
+  views: number;
+  avgSecondsPerView: number;
+  percentage: number;
+}
+
 export interface ListenerTrendsSummary {
-  days: DailyListenerStat[];
+  days: DailyListenerStat[]; // Full 30-day window (oldest -> newest)
   totalListeners7d: number;
   avgDailyListeners: number;
   peakListeners7d: number;
@@ -185,13 +660,154 @@ export interface ListenerTrendsSummary {
   todayCount: number;
   yesterdayCount: number;
   trendPercent: number;
+  periods: {
+    daily: PeriodSessionSummary;
+    days7: PeriodSessionSummary;
+    days15: PeriodSessionSummary;
+    monthly: PeriodSessionSummary;
+  };
+}
+
+export interface PeriodViewAnalytics {
+  period: PeriodSessionSummary;
+  days: DailyListenerStat[];
+  countries: CountrySummaryItem[];
+  sections: SectionSummaryItem[];
+  totalCountrySessions: number;
+  totalSectionSeconds: number;
+}
+
+const buildPeriodSummary = (
+  periodId: AnalyticsPeriodId,
+  label: string,
+  allDays: DailyListenerStat[]
+): PeriodSessionSummary => {
+  const daysCount = PERIOD_DAYS_MAP[periodId];
+  const slice = allDays.slice(-daysCount);
+  const sessions = slice.reduce((acc, d) => acc + d.totalListeners, 0);
+  const peakListeners = slice.reduce((max, d) => Math.max(max, d.peakListeners), 0);
+  const totalSeconds = slice.reduce((acc, d) => acc + Number(d.totalSeconds || 0), 0);
+  const songRequests = slice.reduce((acc, d) => acc + d.songRequests, 0);
+  const chatMessages = slice.reduce((acc, d) => acc + d.chatMessages, 0);
+  const whatsappMessages = slice.reduce((acc, d) => acc + (d.whatsappMessages || 0), 0);
+
+  return {
+    periodId,
+    label,
+    daysCount,
+    sessions,
+    avgDailySessions: Math.round((sessions / daysCount) * 10) / 10,
+    peakListeners,
+    totalSeconds,
+    avgSessionSeconds: sessions > 0 ? Math.round(totalSeconds / sessions) : 0,
+    songRequests,
+    chatMessages,
+    whatsappMessages,
+  };
+};
+
+export function sliceAnalyticsByPeriod(
+  summary: ListenerTrendsSummary,
+  periodId: AnalyticsPeriodId
+): PeriodViewAnalytics {
+  const daysCount = PERIOD_DAYS_MAP[periodId];
+  const slice = summary.days.slice(-daysCount);
+
+  const period =
+    periodId === '1d'
+      ? summary.periods.daily
+      : periodId === '7d'
+        ? summary.periods.days7
+        : periodId === '15d'
+          ? summary.periods.days15
+          : summary.periods.monthly;
+
+  // Aggregate countries
+  const countryAcc = new Map<string, { code: string; name: string; sessions: number; seconds: number }>();
+  slice.forEach((day) => {
+    if (!day.countries) return;
+    Object.entries(day.countries).forEach(([rawCode, entry]) => {
+      const code = (entry?.code || rawCode || 'UN').toUpperCase();
+      const prev = countryAcc.get(code) || {
+        code,
+        name: getCountryDisplayName(code, entry?.name || ''),
+        sessions: 0,
+        seconds: 0,
+      };
+      prev.sessions += Number(entry?.sessions || 0);
+      prev.seconds += Number(entry?.seconds || 0);
+      if (entry?.name && prev.name === code) {
+        prev.name = getCountryDisplayName(code, entry.name);
+      }
+      countryAcc.set(code, prev);
+    });
+  });
+
+  const totalCountrySessions = Array.from(countryAcc.values()).reduce(
+    (sum, c) => sum + (c.sessions > 0 ? c.sessions : c.seconds > 0 ? 1 : 0),
+    0
+  );
+
+  const countries: CountrySummaryItem[] = Array.from(countryAcc.values())
+    .filter((c) => c.sessions > 0 || c.seconds > 0)
+    .sort((a, b) => (b.sessions !== a.sessions ? b.sessions - a.sessions : b.seconds - a.seconds))
+    .map((c) => {
+      const effectiveSessions = c.sessions > 0 ? c.sessions : c.seconds > 0 ? 1 : 0;
+      return {
+        code: c.code,
+        name: c.name,
+        flagEmoji: countryCodeToFlagEmoji(c.code),
+        flagUrl: getCountryFlagUrl(c.code),
+        sessions: effectiveSessions,
+        seconds: c.seconds,
+        percentage:
+          totalCountrySessions > 0 ? Math.round((effectiveSessions / totalCountrySessions) * 100) : 0,
+      };
+    });
+
+  // Aggregate sections
+  const sectionAcc = new Map<string, { id: string; seconds: number; views: number }>();
+  slice.forEach((day) => {
+    if (!day.sections) return;
+    Object.entries(day.sections).forEach(([rawId, entry]) => {
+      const secId = rawId === 'donations' ? 'chat' : rawId;
+      const prev = sectionAcc.get(secId) || { id: secId, seconds: 0, views: 0 };
+      prev.seconds += Number(entry?.seconds || 0);
+      prev.views += Number(entry?.views || 0);
+      sectionAcc.set(secId, prev);
+    });
+  });
+
+  const totalSectionSeconds = Array.from(sectionAcc.values()).reduce((sum, s) => sum + s.seconds, 0);
+
+  const sections: SectionSummaryItem[] = Array.from(sectionAcc.values())
+    .filter((s) => s.seconds > 0 || s.views > 0)
+    .sort((a, b) => b.seconds - a.seconds)
+    .map((s) => ({
+      id: s.id,
+      label: getSectionDisplayName(s.id),
+      seconds: s.seconds,
+      views: s.views,
+      avgSecondsPerView: s.views > 0 ? Math.round(s.seconds / s.views) : s.seconds,
+      percentage: totalSectionSeconds > 0 ? Math.round((s.seconds / totalSectionSeconds) * 100) : 0,
+    }));
+
+  return {
+    period,
+    days: slice,
+    countries,
+    sections,
+    totalCountrySessions,
+    totalSectionSeconds,
+  };
 }
 
 /**
- * Pulls the last 7 days of listener trends from Firestore (`listener_stats`, `messages`, and `oyentes`).
+ * Pulls up to 30 days of listener trends (daily, 7d, 15d, monthly), countries, and section durations from Firestore.
  */
-export async function fetchLast7DaysListenerTrends(): Promise<ListenerTrendsSummary> {
-  const dateKeys = getLast7DateKeys();
+export async function fetchListenerAnalytics(windowDays = 30): Promise<ListenerTrendsSummary> {
+  const safeDays = Math.max(30, windowDays);
+  const dateKeys = getDateKeysForPeriod(safeDays);
   const startDate = dateKeys[0];
 
   const statsMap = new Map<string, DailyListenerStat>();
@@ -203,6 +819,9 @@ export async function fetchLast7DaysListenerTrends(): Promise<ListenerTrendsSumm
       songRequests: 0,
       chatMessages: 0,
       whatsappMessages: 0,
+      totalSeconds: 0,
+      countries: {},
+      sections: {},
       updatedAt: ''
     });
   }
@@ -210,20 +829,48 @@ export async function fetchLast7DaysListenerTrends(): Promise<ListenerTrendsSumm
   let registeredOyentesCount = 0;
 
   if (hasFirebaseKeys && db) {
-    // 1. Fetch daily stats docs for the last 7 days
+    // 1. Fetch daily stats docs for the 30-day window
     const statsPath = 'listener_stats';
     try {
       const statsQ = query(
         collection(db, statsPath),
         where('date', '>=', startDate),
         orderBy('date', 'asc'),
-        limit(14)
+        limit(60)
       );
       const snap = await getDocs(statsQ);
       snap.forEach((docSnap) => {
         const d = docSnap.data() as Partial<DailyListenerStat>;
         const key = d.date || docSnap.id;
         if (statsMap.has(key)) {
+          const sectionsObj: Record<string, SectionDailyStat> = {};
+          if (d.sections && typeof d.sections === 'object') {
+            Object.entries(d.sections).forEach(([secId, val]) => {
+              if (val && typeof val === 'object') {
+                sectionsObj[secId] = {
+                  id: secId,
+                  seconds: Number(val.seconds || 0),
+                  views: Number(val.views || 0),
+                };
+              }
+            });
+          }
+
+          const countriesObj: Record<string, CountryDailyStat> = {};
+          if (d.countries && typeof d.countries === 'object') {
+            Object.entries(d.countries).forEach(([code, val]) => {
+              if (val && typeof val === 'object') {
+                countriesObj[code] = {
+                  code: String(val.code || code).toUpperCase(),
+                  name: String(val.name || getCountryDisplayName(code)),
+                  sessions: Number(val.sessions || 0),
+                  seconds: Number(val.seconds || 0),
+                };
+              }
+            });
+          }
+
+          const sectionSecondsSum = Object.values(sectionsObj).reduce((acc, s) => acc + s.seconds, 0);
           statsMap.set(key, {
             date: key,
             totalListeners: Number(d.totalListeners || 0),
@@ -231,6 +878,9 @@ export async function fetchLast7DaysListenerTrends(): Promise<ListenerTrendsSumm
             songRequests: Number(d.songRequests || 0),
             chatMessages: Number(d.chatMessages || 0),
             whatsappMessages: Number(d.whatsappMessages || 0),
+            totalSeconds: Number(d.totalSeconds || sectionSecondsSum || 0),
+            countries: countriesObj,
+            sections: sectionsObj,
             updatedAt: d.updatedAt || ''
           });
         }
@@ -239,7 +889,7 @@ export async function fetchLast7DaysListenerTrends(): Promise<ListenerTrendsSumm
       handleFirestoreError(error, OperationType.LIST, statsPath);
     }
 
-    // 2. Correlate real chat messages from the last 7 days in `messages` collection
+    // 2. Correlate real chat messages from the 30-day window in `messages` collection
     const messagesPath = 'messages';
     try {
       const startIso = new Date(`${startDate}T00:00:00.000Z`).toISOString();
@@ -247,7 +897,7 @@ export async function fetchLast7DaysListenerTrends(): Promise<ListenerTrendsSumm
         collection(db, messagesPath),
         where('timestamp', '>=', startIso),
         orderBy('timestamp', 'desc'),
-        limit(500)
+        limit(1500)
       );
       const msgSnap = await getDocs(msgQ);
       const chatSendersByDay = new Map<string, Set<string>>();
@@ -267,7 +917,6 @@ export async function fetchLast7DaysListenerTrends(): Promise<ListenerTrendsSumm
         }
       });
 
-      // Ensure days with active chat participants never display below unique active chatters
       chatSendersByDay.forEach((senders, key) => {
         const existing = statsMap.get(key);
         if (existing && existing.totalListeners < senders.size) {
@@ -278,23 +927,20 @@ export async function fetchLast7DaysListenerTrends(): Promise<ListenerTrendsSumm
       handleFirestoreError(error, OperationType.LIST, messagesPath);
     }
 
-    // 3. Count unique listeners from `oyentes` or `messages`
+    // 3. Count unique registered listeners
     try {
       const oyentesSnap = await getDocs(query(collection(db, 'oyentes'), limit(500)));
       registeredOyentesCount = oyentesSnap.size;
     } catch {
-      // Optional collection fallback
       registeredOyentesCount = 0;
     }
   }
 
   const days = dateKeys.map((dk) => statsMap.get(dk)!);
-  const totalListeners7d = days.reduce((acc, d) => acc + d.totalListeners, 0);
-  const peakListeners7d = days.reduce((max, d) => Math.max(max, d.peakListeners), 0);
-  const totalSongRequests7d = days.reduce((acc, d) => acc + d.songRequests, 0);
-  const totalChatMessages7d = days.reduce((acc, d) => acc + d.chatMessages, 0);
-  const totalWhatsappMessages7d = days.reduce((acc, d) => acc + (d.whatsappMessages || 0), 0);
-  const avgDailyListeners = Math.round((totalListeners7d / 7) * 10) / 10;
+  const dailySummary = buildPeriodSummary('1d', 'Hoy (Diario)', days);
+  const days7Summary = buildPeriodSummary('7d', 'Últimos 7 Días', days);
+  const days15Summary = buildPeriodSummary('15d', 'Últimos 15 Días', days);
+  const monthlySummary = buildPeriodSummary('30d', 'Mensual (30 Días)', days);
 
   const todayCount = days[days.length - 1]?.totalListeners || 0;
   const yesterdayCount = days[days.length - 2]?.totalListeners || 0;
@@ -307,17 +953,27 @@ export async function fetchLast7DaysListenerTrends(): Promise<ListenerTrendsSumm
 
   return {
     days,
-    totalListeners7d,
-    avgDailyListeners,
-    peakListeners7d,
-    totalSongRequests7d,
-    totalChatMessages7d,
-    totalWhatsappMessages7d,
+    totalListeners7d: days7Summary.sessions,
+    avgDailyListeners: days7Summary.avgDailySessions,
+    peakListeners7d: days7Summary.peakListeners,
+    totalSongRequests7d: days7Summary.songRequests,
+    totalChatMessages7d: days7Summary.chatMessages,
+    totalWhatsappMessages7d: days7Summary.whatsappMessages,
     registeredOyentesCount,
     todayCount,
     yesterdayCount,
-    trendPercent
+    trendPercent,
+    periods: {
+      daily: dailySummary,
+      days7: days7Summary,
+      days15: days15Summary,
+      monthly: monthlySummary,
+    },
   };
+}
+
+export async function fetchLast7DaysListenerTrends(): Promise<ListenerTrendsSummary> {
+  return fetchListenerAnalytics(30);
 }
 
 const stripUndefined = <T extends Record<string, unknown>>(obj: T): T => {
@@ -349,7 +1005,6 @@ export async function loadWhatsAppSyncSummaryFromFirestore(): Promise<WhatsAppDr
 export async function saveWhatsAppSyncToFirestore(summary: WhatsAppDriveSyncSummary): Promise<void> {
   if (!hasFirebaseKeys || !db) return;
 
-  // Keep only recent 40 messages and recent 30 daily entries so document stays compact
   const sortedDates = Object.keys(summary.dailyCounts).sort().slice(-30);
   const boundedDailyCounts: WhatsAppDriveSyncSummary['dailyCounts'] = {};
   sortedDates.forEach((dk) => {
@@ -389,9 +1044,9 @@ export async function saveWhatsAppSyncToFirestore(summary: WhatsAppDriveSyncSumm
     handleFirestoreError(error, OperationType.WRITE, summaryPath);
   }
 
-  // Merge the last 14 days of WhatsApp Drive stats into `listener_stats/{dateKey}`
-  const last14Dates = Object.keys(boundedDailyCounts).sort().slice(-14);
-  for (const dateKey of last14Dates) {
+  // Merge up to 30 days of WhatsApp Drive stats into `listener_stats/{dateKey}`
+  const recentDates = Object.keys(boundedDailyCounts).sort().slice(-30);
+  for (const dateKey of recentDates) {
     const metric = boundedDailyCounts[dateKey];
     if (!metric) continue;
     const statPath = `listener_stats/${dateKey}`;
